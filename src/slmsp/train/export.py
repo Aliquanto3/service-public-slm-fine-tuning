@@ -375,7 +375,10 @@ def controler_vision_inchangee(base: Path, fusionne: Path) -> dict[str, Any]:
 def norme_dora_sure() -> Iterator[None]:
     """Fusion DoRA sûre : une ligne de poids fusionnée de norme nulle (canal mort de la base, ex.
     `in_proj_qkv` de Qwen3.5) donnerait `magnitude / 0 = inf` puis NaN dans PEFT. La norme y est
-    ramenée à 1 : la ligne reste nulle (0 × échelle finie). Sans effet ailleurs."""
+    ramenée à 1 : la ligne reste nulle (0 × échelle finie). Sans effet ailleurs.
+
+    Couvre `DoraLinearLayer` et `DoraEmbeddingLayer` (méthode héritée), pas les convolutions DoRA
+    (non ciblées). Remplace une méthode de classe : à n'utiliser que pour un export séquentiel."""
     from peft.tuners.lora.dora import DoraLinearLayer  # noqa: PLC0415
 
     originale = DoraLinearLayer.get_weight_norm
