@@ -5,6 +5,7 @@ Chaînes factices uniquement (D1.1) : aucune consigne ni aucun texte du Jeu d'é
 
 from __future__ import annotations
 
+import difflib
 import importlib.util
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 pytest.importorskip("mistralai")
 
 from slmsp.core.erreurs import ConfigurationInvalide  # noqa: E402
-from slmsp.data.build import consigne_agent, rederiver_ligne  # noqa: E402
+from slmsp.data.build import consigne_agent, construire_conversation, rederiver_ligne  # noqa: E402
 from slmsp.data.config import (  # noqa: E402
     AlignementDonnees,
     LongueurSourcesLC,
@@ -78,7 +79,13 @@ def test_build_rend_la_consigne_comme_a_l_evaluation(monde: Any) -> None:
     avec = rederiver_ligne(avec_ctx, brut).messages[1]["content"]
     consigne = consigne_agent(avec_ctx.alignement, "LC", brut.session_id)
     assert avec == f"Consigne :\n{consigne}\n\n{sans}"
-    assert rederiver_ligne(avec_ctx, brut).messages == rederiver_ligne(avec_ctx, brut).messages
+    # Alignement vide ou absent : mêmes messages qu'avant O5 (aucune consigne ajoutée).
+    vide = replace(ctx, alignement=AlignementDonnees())
+    _, messages_avant = construire_conversation(ctx.lecteur, ctx.taches, brut, None)
+    assert rederiver_ligne(vide, brut).messages == messages_avant
+    # Deux contextes distincts, même configuration : même consigne tirée.
+    autre_ctx = replace(contexte(monde, generation), alignement=_alignement())
+    assert rederiver_ligne(autre_ctx, brut).messages == rederiver_ligne(avec_ctx, brut).messages
 
 
 def test_nettoyage_retrouve_la_source_lc_avec_consigne() -> None:
@@ -100,6 +107,7 @@ def test_regles_alignees_ne_touchent_que_lc() -> None:
     for avant, apres in zip(REGLES, alignees, strict=True):
         if (avant.tache, avant.emplacement) == ("LC", "texte"):
             assert (apres.mots_min, apres.mots_max) == (5, 15)
+            assert apres.longueur_min == avant.longueur_min  # plancher en caractères conservé
             assert apres.longueur_max >= avant.longueur_max
         else:
             assert apres == avant
@@ -162,3 +170,35 @@ def test_config_invalide_levee_en_configuration_invalide(tmp_path: Path) -> None
     mauvais.write_text(source.replace("mediane_mots = 278", "mediane_mots = 0"), encoding="utf-8")
     with pytest.raises(ConfigurationInvalide):
         charger_config_donnees(mauvais)
+
+
+RACINE = Path(__file__).resolve().parents[2]
+
+
+def _consignes_evaluation() -> list[str]:
+    """Consignes d'items du Jeu d'évaluation (lecture seule, jamais recopiées)."""
+    consignes = []
+    for version in ("v1.0", "v1.1"):
+        chemin = RACINE / "eval" / "jeu" / version / "items.jsonl"
+        if not chemin.is_file():
+            pytest.skip(f"Jeu d'évaluation {version} absent")
+        for ligne in chemin.read_text(encoding="utf-8").splitlines():
+            entree = json.loads(ligne).get("entree") if ligne.strip() else None
+            if isinstance(entree, dict) and isinstance(entree.get("consigne"), str):
+                consignes.append(entree["consigne"].casefold())
+    return consignes
+
+
+def test_consignes_de_config_eloignees_du_jeu_d_evaluation() -> None:
+    """Aucune consigne de la config ne ressemble à une consigne d'item (ratio < 0,6, ni préfixe)."""
+    evaluation = _consignes_evaluation()
+    assert evaluation
+    for tache, variantes in charger_config_donnees().alignement.consignes_agent.items():
+        for consigne in variantes:
+            c = consigne.casefold()
+            racine = c.rstrip(" .")
+            for e in evaluation:
+                assert not e.startswith(racine) and not c.startswith(e.rstrip(" .")), tache
+                m = difflib.SequenceMatcher(None, c, e, autojunk=False)
+                if m.real_quick_ratio() >= 0.6 and m.quick_ratio() >= 0.6:
+                    assert m.ratio() < 0.6, tache

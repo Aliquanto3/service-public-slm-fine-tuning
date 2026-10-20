@@ -444,7 +444,6 @@ def regles_alignees(
     return tuple(
         replace(
             r,
-            longueur_min=1,
             longueur_max=max(r.longueur_max, cible.mots_max * FACTEUR_CARACTERES_PAR_MOT),
             mots_min=cible.mots_min,
             mots_max=cible.mots_max,

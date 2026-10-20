@@ -46,3 +46,13 @@ Q et RD ne sont pas comparables telle quelle (passages et outils côté entraîn
 ## Auto Run Result
 
 - Tests ciblés : `tests/data/test_alignement_o5.py` (10), `tests/data`, `tests/outils`, `tests/cli/test_data.py`, architecture.
+
+## Revue
+
+Détail : `revue-o5.md`.
+- medium, corrigé : consignes trop proches du Jeu (0,78 avec LC-001, préfixes) ; reformulées (max 0,48), test anti-ressemblance.
+- medium, rejeté : rendement LC suffisant, 5 253 textes du pool dans [195 ; 361] mots pour 240 visés.
+- medium, corrigé : test du chemin réel du filtre en mots au seed.
+- low, corrigé : plancher en caractères LC conservé.
+- low, corrigé : déterminisme testé sur deux contextes, alignement vide = rendu pré-O5.
+- low, rejeté (code) : `verifier_amorces` sans appelant de production ; l'alignement est à lui passer (testé).

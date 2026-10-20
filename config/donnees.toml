@@ -119,36 +119,38 @@ generique = 200
 graine = 42
 
 [alignement.consignes_agent]
+# Formulations d'outillage neutres, sans exemple de réponse (D1). Aucune ne doit ressembler à une
+# consigne du Jeu d'évaluation (difflib < 0,6, ni préfixe) : `tests/data/test_alignement_o5.py`.
 # Langage clair.
 LC = [
-  "Réécris ce texte en langage clair pour un usager.",
-  "Rends ce texte simple et compréhensible par un usager, sans changer le fond.",
-  "Reformule ce texte en langage clair à l'attention d'un usager.",
-  "Simplifie ce texte pour qu'un usager le comprenne facilement.",
+  "Tâche : mise en langage clair du texte fourni, destinée au grand public.",
+  "Objectif : version accessible à tout public du texte suivant, contenu inchangé.",
+  "Objectif : lisibilité maximale pour tout public, aucune information perdue.",
+  "Adapter le texte suivant pour un lecteur non spécialiste.",
 ]
 # Compte rendu.
 CR = [
-  "Rédige le compte rendu de cette réunion.",
-  "Fais le compte rendu de cet échange.",
-  "Établis un compte rendu structuré de cette réunion.",
+  "Tâche : compte rendu des notes fournies.",
+  "Objectif : produire le compte rendu à partir des notes suivantes.",
+  "Synthétiser les notes suivantes sous forme de compte rendu.",
 ]
 # Courrier type.
 CT = [
-  "Rédige un courrier type à partir de ces éléments.",
-  "Prépare un modèle de courrier à partir des informations fournies.",
-  "Écris le courrier type correspondant à cette demande.",
+  "Tâche : courrier type à partir des éléments fournis.",
+  "Objectif : produire le courrier correspondant aux éléments indiqués.",
+  "Établir le courrier demandé à partir des champs suivants.",
 ]
 # Résumé.
 RE = [
-  "Résume ce document.",
-  "Fais un résumé de ce document pour un Agent pressé.",
-  "Rédige une synthèse de ce document.",
+  "Tâche : résumé du document fourni.",
+  "Objectif : synthèse fidèle du document suivant.",
+  "Condenser le document suivant en conservant l'essentiel.",
 ]
 # Correction.
 CO = [
-  "Corrige les erreurs de ce texte.",
-  "Relis ce texte et corrige ses fautes.",
-  "Rectifie l'orthographe et la grammaire du texte ci-dessous.",
+  "Tâche : élimination des fautes d’accord et de frappe, contenu intact.",
+  "Objectif : texte suivant corrigé, sans autre modification.",
+  "Supprimer les fautes du texte suivant, sans le réécrire.",
 ]
 
 # Longueur des textes sources LC : médiane de l'entrée LC du Jeu d'évaluation (278 mots,
