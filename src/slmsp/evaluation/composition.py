@@ -7,9 +7,14 @@ fichiers qu'un run de notation (`controles.jsonl`, `verdicts.jsonl`, `scores.jso
 comparer` le lit tel quel ; les générations viennent du run de génération de la source de
 chaque Tâche (`config.generations_par_tache`).
 
-Refus (`ErreurComposition`, aucun run écrit) : source non `complet`, déjà composée, jeu ou
-version différents, liste d'items différente, SHA de grille, modèle du juge principal ou SHA
-des prompts de Tâche (entrée `taches` du run de génération) différents.
+Statuts des sources : `complet` ou `partiel-erreur` (items en erreur déjà comptés dans ses
+scores, comme les lit `eval comparer`) ; le run composé prend le moins bon et consigne les
+sources partielles (`config.sources_partielles`). Le Comparatif ignore les runs composés.
+
+Refus (`ErreurComposition`, aucun run écrit) : autre statut, source déjà composée, jeu ou
+version différents, liste d'items absente ou différente, SHA de grille absent ou différent,
+juge principal (modèle, fournisseur, effort, mode d'appel) différent, SHA des prompts de
+Tâche (entrée `taches` du run de génération) différents.
 """
 
 from __future__ import annotations
@@ -27,6 +32,9 @@ from slmsp.evaluation import notation
 
 PHASE: Final = "composition"
 MARQUES: Final = ("deja-consulte",)
+STATUTS_SOURCES: Final = ("complet", "partiel-erreur")
+"""Statuts admis, du meilleur au moins bon ; le run composé prend le moins bon."""
+CHAMPS_JUGE: Final = ("modele", "fournisseur", "effort", "mode_appel")
 
 
 class ErreurComposition(SlmspError):
@@ -37,21 +45,27 @@ def _config(run: Run) -> dict[str, Any]:
     return dict(run.manifeste.config)
 
 
-def _principal(run: Run) -> Any:
-    principal = _config(run).get("juges", {})
-    principal = principal.get("principal") if isinstance(principal, dict) else None
-    return principal.get("modele") if isinstance(principal, dict) else None
+def _principal(run: Run) -> dict[str, Any]:
+    juges = _config(run).get("juges")
+    principal = juges.get("principal") if isinstance(juges, dict) else None
+    if not isinstance(principal, dict) or not principal.get("modele"):
+        raise ErreurComposition(f"run {run.run_id} : juge principal non renseigné")
+    return {champ: principal.get(champ) for champ in CHAMPS_JUGE}
 
 
 def _empreintes(run: Run, base: Path) -> dict[str, Any]:
     config = _config(run)
+    items = config.get("items")
+    grille = run.manifeste.entrees.get("grille")
+    if not isinstance(items, list) or not items or not grille:
+        raise ErreurComposition(f"run {run.run_id} : liste d'items ou SHA de grille absent")
     generation = ouvrir_run(str(config.get("run_generation")), racine=base)
     return {
         "jeu_version": run.manifeste.jeu_version,
-        "items": sorted(config.get("items") or []),
-        "grille_sha256": run.manifeste.entrees.get("grille"),
+        "items": sorted(items),
+        "grille_sha256": grille,
         "manifeste_jeu_sha256": run.manifeste.entrees.get("manifeste_jeu"),
-        "juge_principal_modele": _principal(run),
+        "juge_principal": _principal(run),
         "taches_sha256": generation.manifeste.entrees.get("taches"),
     }
 
@@ -61,8 +75,9 @@ def _ouvrir_source(run_id: str, base: Path) -> Run:
     if run.type != notation.TYPE_RUN:
         raise ErreurComposition(f"run {run_id} de type {run.type!r}, pas {notation.TYPE_RUN!r}")
     statut = run.statut_courant()
-    if statut != "complet":
-        raise ErreurComposition(f"run {run_id} : statut {statut!r}, `complet` attendu")
+    if statut not in STATUTS_SOURCES:
+        attendus = " ou ".join(f"`{s}`" for s in STATUTS_SOURCES)
+        raise ErreurComposition(f"run {run_id} : statut {statut!r}, {attendus} attendu")
     if _config(run).get("phase") == PHASE:
         raise ErreurComposition(f"run {run_id} est déjà un run composé")
     return run
@@ -82,7 +97,10 @@ def composer(
     marque: str | None = None,
     racine: str | Path | None = None,
 ) -> Run:
-    """Crée le run composé et le rend `complet` ; lève `ErreurComposition` avant toute écriture."""
+    """Crée le run composé, au moins bon statut de ses sources.
+
+    Lève `ErreurComposition` avant toute écriture.
+    """
     if marque is not None and marque not in MARQUES:
         raise ErreurComposition(f"marque inconnue : {marque!r} (attendu : {', '.join(MARQUES)})")
     base = (Path(racine) if racine is not None else racine_projet()).resolve()
@@ -114,6 +132,8 @@ def composer(
     choix = {t: route.get(t, defaut) for t in scores_defaut.taches}
     generations = {t: str(_config(sources[rid])["run_generation"]) for t, rid in choix.items()}
     run_defaut = sources[defaut]
+    statuts = {rid: s.statut_courant() for rid, s in sources.items()}
+    statut = max(statuts.values(), key=STATUTS_SOURCES.index)
     run = nouveau_run(
         notation.TYPE_RUN,
         "compose",
@@ -127,6 +147,7 @@ def composer(
             "route": dict(sorted(route.items())),
             "defaut": defaut,
             "sources": sorted(sources),
+            "sources_partielles": sorted(r for r, s in statuts.items() if s != "complet"),
             "marque": marque,
             "empreintes_sources": {k: v for k, v in ref.items() if k != "items"},
         },
@@ -162,8 +183,8 @@ def composer(
     except BaseException as exc:
         run.terminer("interrompu", motif=f"{type(exc).__name__} : {exc}"[:500])
         raise
-    run.terminer("complet")
+    run.terminer(statut)
     return run
 
 
-__all__ = ["MARQUES", "PHASE", "ErreurComposition", "composer"]
+__all__ = ["MARQUES", "PHASE", "STATUTS_SOURCES", "ErreurComposition", "composer"]

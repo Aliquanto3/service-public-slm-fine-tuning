@@ -118,8 +118,19 @@ def test_sans_route_le_run_compose_egale_le_defaut(notations: tuple[Path, str, s
         (lambda d: d["entrees"].update(grille="0" * 64), "grille_sha256"),
         (
             lambda d: d["config"]["juges"]["principal"].update(modele="<autre-juge>"),
-            "juge_principal_modele",
+            "juge_principal",
         ),
+        (
+            lambda d: d["config"]["juges"]["principal"].update(effort="<autre-effort>"),
+            "juge_principal",
+        ),
+        (
+            lambda d: d["config"]["juges"]["principal"].update(mode_appel="<autre-mode>"),
+            "juge_principal",
+        ),
+        (lambda d: d["config"].pop("items"), "items ou SHA de grille absent"),
+        (lambda d: d["entrees"].pop("grille"), "items ou SHA de grille absent"),
+        (lambda d: d["config"].pop("juges"), "juge principal non renseigné"),
     ],
 )
 def test_refus_si_sources_differentes(
@@ -143,12 +154,44 @@ def test_refus_prompts_de_tache_differents(notations: tuple[Path, str, str]) -> 
 
 def test_refus_statut_non_ok_et_source_composee(notations: tuple[Path, str, str]) -> None:
     depot, a, b = notations
-    ouvrir_run(b, racine=depot).terminer("partiel-erreur")
-    with pytest.raises(composition.ErreurComposition, match="statut"):
-        composition.composer({"CR": b}, a, racine=depot)
+    for statut in ("partiel-budget", "interrompu"):
+        ouvrir_run(b, racine=depot).terminer(statut)
+        with pytest.raises(composition.ErreurComposition, match="statut"):
+            composition.composer({"CR": b}, a, racine=depot)
     compose = composition.composer({}, a, racine=depot)
     with pytest.raises(composition.ErreurComposition, match="déjà un run composé"):
         composition.composer({}, compose.run_id, racine=depot)
+
+
+def test_source_partiel_erreur_admise_et_consignee(notations: tuple[Path, str, str]) -> None:
+    depot, a, b = notations
+    ouvrir_run(a, racine=depot).terminer("partiel-erreur")
+    run = composition.composer({"CR": b}, a, racine=depot)
+    assert run.statut_courant() == "partiel-erreur"  # le moins bon des sources
+    assert run.manifeste.config["sources_partielles"] == [a]
+    resultat = bootstrap.comparer_runs([a, run.run_id], racine=depot, tirages=30, graine=2)
+    assert {ligne.nom for ligne in resultat.comparaisons[0].lignes} >= {"CR", "Q"}
+    complet = composition.composer({"CR": b}, b, racine=depot)
+    assert complet.statut_courant() == "complet"
+    assert complet.manifeste.config["sources_partielles"] == []
+
+
+def test_comparatif_et_juges_tiers_ignorent_le_run_compose(
+    notations: tuple[Path, str, str],
+) -> None:
+    from slmsp.compare import chargement
+    from slmsp.core.erreurs import SlmspError
+    from slmsp.evaluation import juges_tiers
+
+    depot, a, b = notations
+    compose = composition.composer({"CR": b}, a, racine=depot)
+    exclus: list[Any] = []
+    retenus = {run.run_id for run, _ in chargement._notations(depot, exclus)}
+    assert a in retenus and b in retenus  # la notation du défaut n'est pas remplacée
+    assert compose.run_id not in retenus
+    assert any(e.run_id == compose.run_id and "composé" in e.motif for e in exclus)
+    with pytest.raises(SlmspError, match="composé"):
+        juges_tiers.preparer(compose.run_id, ["CR"], depot)
 
 
 def test_refus_tache_inconnue_ou_marque_inconnue(notations: tuple[Path, str, str]) -> None:

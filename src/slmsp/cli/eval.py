@@ -60,10 +60,11 @@ Qualité : écart B − A, IC 95 %, P(écart > 0), et bruit items de la Qualité
 
 `composer` (story 15.1) : run `eval-notation` composé, lisible tel quel par `comparer` : chaque
 Tâche reprend les verdicts et le Score de Tâche du run routé (`--route CR=RUN`), sinon du run
-`--defaut`. Lecture seule des sources, aucun appel. Refus (code 2, rien d'écrit) si une source
-n'est pas `complet`, ou diffère par le jeu et ses items, la grille, le juge principal ou les
-prompts de Tâche. `--marque deja-consulte` consigne que la composition a été choisie en
-ayant vu ses scores.
+`--defaut`. Lecture seule des sources, aucun appel. Sources `complet` ou `partiel-erreur` (le
+run composé prend le moins bon statut et liste les sources partielles). Refus (code 2, rien
+d'écrit) pour un autre statut, ou si les sources diffèrent par le jeu et ses items, la grille,
+le juge principal ou les prompts de Tâche. `--marque deja-consulte` consigne que la
+composition a été choisie en ayant vu ses scores. Le Comparatif ignore les runs composés.
 
 Code 0 si le dernier run est `complet`, 1 s'il est `partiel-erreur` ou `partiel-budget`, 2
 pour une erreur d'usage, 4 si le jeu est altéré ou si le run repris diffère de la demande.
@@ -560,7 +561,7 @@ def executer_composer(args: argparse.Namespace) -> int:
     except SlmspError as exc:
         print(f"slmsp : eval composer : {exc}", file=sys.stderr)
         return int(exc.code_sortie)
-    print(f"Run composé : {run.run_id} ({run.dossier})")
+    print(f"Run composé : {run.run_id} ({run.dossier}), statut {run.statut_courant()}")
     return int(CodeSortie.SUCCES)
 
 
