@@ -16,12 +16,15 @@ Règles (spec O3 amendée le 20/10) :
    seulement ; un candidat `openrouter:*` est ignoré et compté ; toute autre source fait
    échouer avant tout run. Un juge n'est jamais une source de cible.
 2. Acceptation : verdict `accepte` du juge de données principal (`juge`, DeepSeek), toutes
-   notes au moins à leur seuil (`seuils` du run de jugement, recalculés ici) ; le
-   `verdict_modele` n'est jamais lu. Un candidat sans verdict, ou au verdict `invalide`, est
-   ignoré et compté.
-3. Score : moyenne (poids égaux) des critères normalisés sur [0, 1] (note / note maximale de
-   `CRITERES_JUGE_DONNEES`, `couverture` telle quelle) ; égalité : base locale, puis Mistral,
-   puis la température la plus basse, la graine, et l'identifiant du candidat.
+   notes au moins à leur seuil (seuils lus dans la config du run de jugement, puis
+   réappliqués ici aux notes) ; le `verdict_modele` n'est jamais lu. Un candidat sans
+   verdict, ou au verdict `invalide`, est ignoré et compté. Runs sources (candidats,
+   jugements) `complet` exigés, sauf `accepter_partiel` (candidats sans verdict comptés par
+   Tâche au MANIFEST).
+3. Score : moyenne (poids égaux) des critères normalisés sur [0, 1] : la grille note chaque
+   critère de 0 (min explicite) à sa note maximale de `CRITERES_JUGE_DONNEES`, `couverture`
+   (calculée) de 0 à 1 ; égalité : base locale, puis Mistral, puis la température la plus
+   basse, la graine, et l'identifiant du candidat.
 4. Cible Mistral gagnante : ligne d'origine copiée (sa cible est déjà la cible Mistral
    nettoyée). Cible locale : relue dans `generations-locales.sqlite` (lecteur `data`, lecture
    seule), recoupée (session, `generateur`, `usage`, statut `ok`, SHA-256 de la réponse,
@@ -29,8 +32,9 @@ Règles (spec O3 amendée le 20/10) :
    `compter` ; ligne v2 (`meta.cible`, source et licence du Registre).
 5. Licences : les sorties de la base doivent avoir une entrée `modele-base` au Registre, et
    toute source du jeu doit admettre la variante, sinon échec avant tout run.
-6. Moins de `CR_MIN` lignes CR retenues : échec (rien sous `data/train/`) ; aucune ligne LC :
-   avertissement au MANIFEST.
+6. Ligne sans aucun candidat : écartée (`sans_candidat`) ; candidats tous refusés ou
+   ignorés : écartée (`aucun_accepte`). Moins de `CR_MIN` lignes CR retenues : échec (rien
+   sous `data/train/`) ; aucune ligne LC : avertissement au MANIFEST.
 
 Aucun texte n'est rédigé ici (D1) : cibles relues dans les journaux, entrées du jeu SFT.
 """
@@ -136,12 +140,20 @@ def score(tache: str, notes: Mapping[str, Any]) -> float | None:
 # --- Entrées ------------------------------------------------------------------------------
 
 
-def _run_termine(run_id: str, type_run: str, base: Path) -> Run:
+def _run_termine(run_id: str, type_run: str, base: Path, *, accepter_partiel: bool) -> Run:
+    """Run source fini : `complet` exigé ; avec `accepter_partiel`, tout statut final admis
+    (jamais `en_cours`)."""
     run = ouvrir_run(run_id, racine=base)
     if run.type != type_run:
         raise ManifesteInvalide(f"run {run_id} : type {run.type!r}, {type_run} attendu")
-    if run.statut_courant() == "en_cours":
+    statut = run.statut_courant()
+    if statut == "en_cours":
         raise ManifesteInvalide(f"run {run_id} encore en cours")
+    if statut != "complet" and not accepter_partiel:
+        raise ManifesteInvalide(
+            f"run {run_id} : statut {statut!r}, « complet » attendu (--accepter-partiel pour "
+            "l'admettre, candidats sans verdict comptés au MANIFEST)"
+        )
     return run
 
 
@@ -310,12 +322,14 @@ def lancer_selection(
     juge: str,
     tokeniseur: Tokeniseur | None = None,
     cr_min: int = CR_MIN,
+    accepter_partiel: bool = False,
     consigner: Callable[[str], None] = print,
 ) -> ResultatSelection:
     """Construit `data/train/vN/` à cibles sélectionnées (voir le module).
 
     Avant tout run : `ValueError` (variante inconnue), `ManifesteInvalide` (Tâches, runs
-    absents, d'un autre type, en cours ou incohérents, source de candidat non autorisée,
+    absents, d'un autre type, en cours, non `complet` sans `accepter_partiel`, ou incohérents,
+    source de candidat non autorisée,
     tokenizer différent de celui des candidats), `SourceSansLicence` / `UsageInterdit`
     (Registre). Pendant le run, `ProvenanceInvalide` (journal local) ou `ManifesteInvalide`
     (moins de `cr_min` lignes CR) clôt le run en `partiel-erreur` sans rien écrire sous
@@ -335,7 +349,9 @@ def lancer_selection(
         raise ManifesteInvalide("au moins un run de jugement (--verdicts) attendu")
     base = Path(racine).resolve()
 
-    run_candidats = _run_termine(candidats_run_id, TYPE_RUN_CANDIDATS, base)
+    run_candidats = _run_termine(
+        candidats_run_id, TYPE_RUN_CANDIDATS, base, accepter_partiel=accepter_partiel
+    )
     config_c = run_candidats.manifeste.config
     base_slm = str(config_c.get("base"))
     absentes = [t for t in voulues if t not in (config_c.get("taches") or [])]
@@ -363,13 +379,20 @@ def lancer_selection(
             f"tokenizer {tokeniseur.sha256} différent de celui des candidats "
             f"({config_c.get('tokenizer_sha256')})"
         )
-    runs_juges = [_run_termine(r, TYPE_RUN_JUGER, base) for r in verdicts_run_ids]
+    runs_juges = [
+        _run_termine(r, TYPE_RUN_JUGER, base, accepter_partiel=accepter_partiel)
+        for r in verdicts_run_ids
+    ]
+    partiels = sorted(
+        r.run_id for r in (run_candidats, *runs_juges) if r.statut_courant() != "complet"
+    )
     principal, verdicts = _verdicts(runs_juges, candidats_run_id, juge)
     description = principal.manifeste.config.get("juge") or {}
     seuils_juge: Mapping[str, Any] = description.get("seuils") or {}
 
     # Candidats : sources autorisées, indexés par session.
     ignores: Counter[str] = Counter()
+    sans_verdict: Counter[str] = Counter()
     par_session: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for candidat in run_candidats.lire_jsonl(NOM_CANDIDATS):
         if not isinstance(candidat, dict) or candidat.get("tache") not in voulues:
@@ -418,6 +441,7 @@ def lancer_selection(
             "variante": variante,
             "base": base_slm,
             "registre_sha256": registre.sha256,
+            "accepter_partiel": accepter_partiel,
         },
         parents=[build_run_id, candidats_run_id, *verdicts_run_ids],
         entrees=entrees,
@@ -441,7 +465,8 @@ def lancer_selection(
             bilan = bilans[ligne.tache]
             bilan["source"] += 1
             notes: list[tuple[dict[str, Any], Verdict]] = []
-            for candidat in par_session.pop(ligne.meta.session_id, []):
+            candidats_ligne = par_session.pop(ligne.meta.session_id, [])
+            for candidat in candidats_ligne:
                 if candidat.get("tache") != ligne.tache:
                     ignores["tache_differente"] += 1
                     continue
@@ -452,6 +477,8 @@ def lancer_selection(
                 )
                 if isinstance(verdict, str):
                     ignores[verdict] += 1
+                    if verdict == "sans_verdict":
+                        sans_verdict[ligne.tache] += 1
                 elif verdict.accepte:
                     notes.append((candidat, verdict))
                 else:
@@ -463,7 +490,7 @@ def lancer_selection(
                 "acceptes": len(notes),
             }
             if not notes:
-                motif = "aucun_accepte"
+                motif = "aucun_accepte" if candidats_ligne else "sans_candidat"
                 bilan["ecartees"][motif] += 1
                 run.ajouter_jsonl(NOM_DETAIL, {**detail, "ecartee": motif})
                 continue
@@ -507,6 +534,11 @@ def lancer_selection(
                 f"sélection : {retenues['CR']} ligne(s) CR retenue(s), au moins {cr_min} attendues"
             )
         avertissements = [f"Tâche {t} : aucune ligne retenue" for t in voulues if not retenues[t]]
+        if partiels:
+            avertissements.append(
+                f"runs sources non complets admis (--accepter-partiel) : {', '.join(partiels)} ; "
+                f"candidats sans verdict par Tâche : {dict(sorted(sans_verdict.items()))}"
+            )
         if not sorties:
             raise ManifesteInvalide("sélection : jeu vide")
         contenu = b"".join(ligne + b"\n" for ligne in sorties)
@@ -550,6 +582,8 @@ def lancer_selection(
             par_tache=par_tache,
             candidats_ignores=dict(sorted((k, v) for k, v in ignores.items() if v)),
             sha256_detail=sha256_fichier(run.dossier / NOM_DETAIL),
+            runs_partiels=partiels,
+            sans_verdict_par_tache=dict(sorted(sans_verdict.items())),
             avertissements=avertissements,
         )
         manifeste = source_manifeste.model_copy(

@@ -189,7 +189,8 @@ class BilanSelection(SousSchema):
     """Part des gagnants de la base locale parmi les retenues (`None` sans ligne retenue)."""
     score_moyen: float | None = Field(ge=0, le=1)
     ecartees: dict[Nom, int]
-    """Lignes écartées par motif (`sans_candidat`, `aucun_accepte`)."""
+    """Lignes écartées par motif : `sans_candidat` (aucun candidat pour la ligne) ou
+    `aucun_accepte` (candidats tous refusés ou ignorés)."""
 
 
 class Selection(SousSchema):
@@ -224,6 +225,10 @@ class Selection(SousSchema):
     candidats_ignores: dict[Nom, int]
     """Candidats ignorés par motif (source OpenRouter, sans verdict, verdict invalide…)."""
     sha256_detail: Sha256
+    runs_partiels: list[RunId] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """Runs sources (candidats, jugements) non `complet` admis par `--accepter-partiel`."""
+    sans_verdict_par_tache: dict[Nom, int] = Field(default_factory=dict)
+    """Candidats sans verdict du juge principal, par Tâche (non nuls seulement)."""
     avertissements: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

@@ -362,6 +362,7 @@ def recontroler_cibles(
     *,
     journal: str | Path | None = None,
     racine: str | Path | None = None,
+    base: str | None = None,
 ) -> int:
     """Vérifie la cible de chaque ligne v2 (`meta.cible`, story 15.3) dans le journal local.
 
@@ -369,7 +370,9 @@ def recontroler_cibles(
     seule) avec `usage = generation-locale`, `statut = ok`, `generateur = meta.cible.source`,
     la session de la ligne, une conversation de requête égale aux messages avant la cible, un
     SHA-256 de réponse conforme, et la cible doit valoir `nettoyer_cible` de cette réponse
-    (règle `selection.version_nettoyage` du MANIFEST). Renvoie le nombre de lignes contrôlées
+    (règle `selection.version_nettoyage` du MANIFEST). Avec `base` (`slm:<slug>` du Modèle
+    entraîné), `meta.cible.source` et `selection.base` doivent la valoir : un jeu sélectionné
+    sur les sorties d'une autre base est refusé. Renvoie le nombre de lignes contrôlées
     (0, sans lire le journal, pour un jeu v1). Lève `ManifesteInvalide` sinon.
     """
     a_controler = [
@@ -387,6 +390,14 @@ def recontroler_cibles(
         ) from None
     if version not in VERSIONS_NETTOYAGE:
         raise ManifesteInvalide(f"sélection : version de nettoyage {version} non vérifiable")
+    if base is not None:
+        sources = {str((ligne.meta.cible or {}).get("source")) for _, ligne in a_controler}
+        sources.add(str(jeu.manifeste["selection"].get("base")))
+        if sources != {base}:
+            raise ManifesteInvalide(
+                f"jeu à cibles sélectionnées sur {', '.join(sorted(sources))} : sorties d'un "
+                f"autre Modèle de base que {base} (entraîné), refusé"
+            )
     chemin = Path(journal) if journal is not None else dossier_var() / NOM_JOURNAL_LOCAL
     if not chemin_autorise(chemin, "train", racine=racine).is_file():
         raise ManifesteInvalide(f"journal local absent : {chemin} (cibles non vérifiables)")

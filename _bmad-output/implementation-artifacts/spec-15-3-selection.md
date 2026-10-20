@@ -73,3 +73,24 @@ deferred:
 ```
 slmsp data build --selection --candidats <RUN_CANDIDATS> --verdicts <RUN_JUGER_DEEPSEEK>[,<RUN_JUGER_KIMI>] --taches-selection CR,LC --retirer RE --variante recherche
 ```
+
+## Revue
+
+Revue Opus du 2026-10-21 sur d684245 (base 3cae049, non rebasée sur consigne). Complexité : 0 constat (`verifier_selection`, `recontroler_cibles`, détail en ajout seul : linéaires).
+
+| # | Sévérité | Source | Constat | Suite |
+|---|---|---|---|---|
+| 1 | medium | second avis | `_run_termine` n'exigeait que « pas en cours » : un run de candidats ou de jugement `partiel-erreur` / `interrompu` passait. | Corrigé : `complet` exigé ; `--accepter-partiel` admet un statut final non complet (jamais `en_cours`), consigne `runs_partiels`, `sans_verdict_par_tache` et un avertissement au MANIFEST, `accepter_partiel` au run. |
+| 2 | medium | second avis | `data build --preferences` et `data candidats` acceptaient un jeu à cibles sélectionnées (paires ou candidats faux). | Corrigé : `preferences._exiger_sans_selection` appelé par les deux ; test des quatre étapes aval (préférences, candidats, nettoyage, sous-ensemble). |
+| 3 | low | second avis | `--retirer` vide par défaut : un oubli réintroduisait RE. | Corrigé : obligatoire avec `--selection` (`--retirer ""` explicite admis) ; refusé sans `--selection`. |
+| 4 | low | second avis | `train run` ne comparait pas `meta.cible.source` au modèle entraîné. | Corrigé : `recontroler_cibles(base=...)`, appelé avec `slm:<modele>` ; `selection.base` recoupé aussi. |
+| 5 | low | second avis | CLI : `ProvenanceInvalide`, `SourceSansLicence`, `ValueError` remontaient en trace. | Corrigé : message `slmsp : …`, code 2. |
+| 6 | low | second avis | Docstring « seuils recalculés » inexacte ; min des critères implicite. | Corrigé : seuils lus dans la config du run de jugement puis réappliqués ; grille de 0 (min explicite) au max de `CRITERES_JUGE_DONNEES`, `couverture` de 0 à 1 (aucune grille n'a d'autre min). |
+| 7 | low | second avis | Tests manquants. | Corrigé : refus partiel (2 cas) et `en_cours`, `cible.source ≠ base`, câblage `train run` (espion sur `executer`), gardes aval, motif `sans_candidat` désormais émis (ligne sans aucun candidat), erreur de Registre propre en CLI. |
+| 8 | low | second avis | `mistral/reponses-generateur` gardée en source d'une ligne LC v2 sans appel Mistral. | Laissé (prudent : licence la plus restrictive gardée) ; **à confirmer par Anaël**. |
+
+Reports : build réel de v20 après la fin du jugement DeepSeek `20261021-000207-juger-6e70` (en cours lors de la revue) ; vérifier au MANIFEST `par_tache.CR.retenues ≥ 30`, `part_base`, `sans_verdict_par_tache` vide, puis `train run` sur v20 (recontrôle des cibles locales contre `generations-locales.sqlite`).
+
+```
+slmsp data build --selection --candidats 20261020-232707-candidats-a5fd --verdicts 20261021-000207-juger-6e70 --taches-selection CR,LC --retirer RE --variante recherche
+```

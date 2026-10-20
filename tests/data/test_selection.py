@@ -172,7 +172,14 @@ class Banc:
             }
         )
 
-    def runs(self, *, juges: tuple[str, ...] = (JUGE,), depuis: str | None = None) -> list[str]:
+    def runs(
+        self,
+        *,
+        juges: tuple[str, ...] = (JUGE,),
+        depuis: str | None = None,
+        statut_candidats: str = "complet",
+        statut_juge: str = "complet",
+    ) -> list[str]:
         run = nouveau_run(
             "data-candidats",
             "candidats",
@@ -187,7 +194,7 @@ class Banc:
         )
         for candidat in self.candidats:
             run.ajouter_jsonl("candidats.jsonl", candidat)
-        run.terminer("complet")
+        run.terminer(statut_candidats)
         self.candidats_id = run.run_id
         ids = []
         for juge in juges:
@@ -202,7 +209,7 @@ class Banc:
             )
             for v in self.verdicts if juge == JUGE else []:
                 jugement.ajouter_jsonl("verdicts.jsonl", v)
-            jugement.terminer("complet")
+            jugement.terminer(statut_juge)
             ids.append(jugement.run_id)
         return ids
 
@@ -288,6 +295,7 @@ def test_gagnant_egalite_base_ecartee_et_manifeste(tmp_path: Path) -> None:
     assert bloc["par_tache"]["LC"]["ecartees"] == {"aucun_accepte": 1}
     assert bloc["candidats_ignores"] == {"refuse": 1, "sans_verdict": 1, "source_openrouter": 1}
     assert bloc["avertissements"] == ["Tâche LC : aucune ligne retenue"]
+    assert bloc["sans_verdict_par_tache"] == {"LC": 1} and "runs_partiels" not in bloc
     detail = resultat.run.lire_jsonl(NOM_DETAIL)
     assert bloc["sha256_detail"] == sha256_hex((resultat.run.dossier / NOM_DETAIL).read_bytes())
     assert [d.get("gagnant") for d in detail] == [ids["s2"], ids["s3a"], None]
@@ -318,7 +326,7 @@ def test_gagnant_mistral_copie_et_seuils_recalcules(tmp_path: Path) -> None:
     assert bloc["par_tache"]["CR"]["part_base"] == 0.0
     assert bloc["candidats_ignores"]["refuse"] == 1
     assert bloc["candidats_ignores"]["verdict_invalide"] == 1
-    assert bloc["par_tache"]["LC"]["ecartees"] == {"aucun_accepte": 1}
+    assert bloc["par_tache"]["LC"]["ecartees"] == {"sans_candidat": 1}
     jeu = charger_jeu(resultat.version, racine=tmp_path)
     assert recontroler_cibles(jeu, racine=tmp_path) == 0
 
@@ -433,6 +441,8 @@ def test_ligne_v2_exige_sa_cible() -> None:
         ["--selection", "--candidats", "x", "--variante", "recherche"],
         ["--selection", "--verdicts", "y", "--variante", "recherche"],
         ["--selection", "--candidats", "x", "--verdicts", "y"],
+        ["--selection", "--candidats", "x", "--verdicts", "y", "--variante", "recherche"],
+        ["--retirer", "RE", "--depuis", "z", "--variante", "recherche"],
         [
             "--selection",
             "--candidats",
@@ -441,6 +451,8 @@ def test_ligne_v2_exige_sa_cible() -> None:
             "y",
             "--variante",
             "recherche",
+            "--retirer",
+            "",
             "--depuis",
             "z",
         ],
@@ -483,3 +495,96 @@ def test_cli_selection(
     assert code == CodeSortie.USAGE
     assert "au moins 30" in capsys.readouterr().err
     assert sorted(p.name for p in (tmp_path / "data" / "train").iterdir()) == ["v1"]
+
+
+def test_cli_erreur_de_registre_propre(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    banc = Banc(tmp_path, base_au_registre=False)
+    banc.mistral(2, CR_PLEIN)
+    verdicts = banc.runs()
+    juge = SimpleNamespace(juge_donnees=SimpleNamespace(modele=JUGE))
+    monkeypatch.setattr("slmsp.cli.data.charger_config_donnees", lambda: juge)
+    monkeypatch.setattr("slmsp.data.selection.tokeniseur_du_modele", lambda *_a, **_k: TOKENISEUR)
+    options = ["--candidats", banc.candidats_id, "--verdicts", ",".join(verdicts)]
+    code = main(
+        ["data", "build", "--selection", *options, "--retirer", "", "--variante", "recherche"]
+        + ["--racine", str(tmp_path)]
+    )
+    assert code == CodeSortie.USAGE
+    erreur = capsys.readouterr().err
+    assert "modele-base" in erreur and "Traceback" not in erreur
+
+
+# --- Revue : runs partiels, base, gardes ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("candidats", "juge"), [("partiel-erreur", "complet"), ("complet", "interrompu")]
+)
+def test_run_source_non_complet_refuse_sauf_accepter_partiel(
+    tmp_path: Path, candidats: str, juge: str
+) -> None:
+    banc = Banc(tmp_path)
+    banc.mistral(2, CR_PLEIN)
+    banc.mistral(3, CR_PLEIN)
+    banc.slm(3, "<reponse-factice-slm-3>", None)  # sans verdict (jugement interrompu)
+    verdicts = banc.runs(statut_candidats=candidats, statut_juge=juge)
+    with pytest.raises(ManifesteInvalide, match="complet"):
+        banc.selection(verdicts)
+    assert not list((tmp_path / "runs" / "data-build").glob("*-selection-*"))
+
+    resultat = banc.selection(verdicts, accepter_partiel=True)
+    bloc = json.loads((resultat.dossier / "MANIFEST.json").read_text("utf-8"))["selection"]
+    partiel = banc.candidats_id if candidats != "complet" else verdicts[0]
+    assert bloc["runs_partiels"] == [partiel]
+    assert bloc["sans_verdict_par_tache"] == {"CR": 1}
+    assert any("--accepter-partiel" in a for a in bloc["avertissements"])
+    assert resultat.run.manifeste.config["accepter_partiel"] is True
+    charger_jeu(resultat.version, racine=tmp_path)  # MANIFEST relu par train
+
+
+def test_run_source_en_cours_refuse_meme_avec_accepter_partiel(tmp_path: Path) -> None:
+    banc = Banc(tmp_path)
+    banc.mistral(2, CR_PLEIN)
+    verdicts = banc.runs()
+    nouveau = nouveau_run("data-juger", "juger", {"depuis": banc.candidats_id}, racine=tmp_path)
+    with pytest.raises(ManifesteInvalide, match="en cours"):
+        banc.selection([*verdicts, nouveau.run_id], accepter_partiel=True)
+
+
+def test_cible_d_une_autre_base_refusee_par_train(tmp_path: Path) -> None:
+    banc, _, verdicts = scenario(tmp_path)
+    resultat = banc.selection(verdicts)
+    jeu = charger_jeu(resultat.version, racine=tmp_path)
+    assert recontroler_cibles(jeu, racine=tmp_path, base=BASE) == 2
+    with pytest.raises(ManifesteInvalide, match="autre Modèle de base"):
+        recontroler_cibles(jeu, racine=tmp_path, base="slm:autre-base-factice")
+
+
+def test_jeu_selectionne_refuse_par_les_etapes_aval(tmp_path: Path) -> None:
+    from slmsp.data.candidats import lancer_candidats
+    from slmsp.data.nettoyage import lancer_nettoyage
+    from slmsp.data.preferences import lancer_preferences
+    from slmsp.data.sous_ensemble import lancer_sous_ensemble
+
+    banc, _, verdicts = scenario(tmp_path)
+    build = banc.selection(verdicts).run.run_id
+    commun: dict[str, Any] = {"racine": tmp_path, "build_run_id": build}
+    appels = [
+        lambda: lancer_preferences(**commun, modele="base:base-factice", llm=None, config=None),
+        lambda: lancer_candidats(
+            **commun,
+            taches=["CR"],
+            slug="base-factice",
+            temperatures=[0.3],
+            llm=None,
+            config=None,
+            plafond_tokens=200,
+        ),
+        lambda: lancer_nettoyage(**commun, modele="base:base-factice", plafond_tokens=200),
+        lambda: lancer_sous_ensemble(**commun, taches=["CR"]),
+    ]
+    for appel in appels:
+        with pytest.raises(ManifesteInvalide, match="sélectionnées"):
+            appel()

@@ -62,8 +62,9 @@ dans `generations-locales.sqlite`) dans une nouvelle version `data/train/vN/pref
 `build --sous-ensemble --depuis BUILD_RUN_ID --taches T1,T2,...` garde, dans une nouvelle version
 `data/train/vN/`, les seules lignes des Tâches demandées, copiées à l'identique
 (`slmsp.data.sous_ensemble`, test M1 partiel).
-`build --selection --candidats RUN --verdicts RUN[,RUN] --variante V [--taches-selection CR,LC]
-[--retirer RE]` remplace les cibles des Tâches sélectionnées par le meilleur candidat accepté
+`build --selection --candidats RUN --verdicts RUN[,RUN] --variante V --retirer RE|""
+[--taches-selection CR,LC] [--accepter-partiel]` remplace les cibles des Tâches sélectionnées
+par le meilleur candidat accepté
 (`slmsp.data.selection`, story 15.3).
 `build --nettoyage --depuis BUILD_RUN_ID --modele base:SLUG` retire le préambule « Voici » des
 cibles, écarte celles qui dépassent `max_tokens` de l'évaluation (tokenizer du modèle) et signale
@@ -560,8 +561,15 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
     b.add_argument(
         "--retirer",
         metavar="T1,T2",
-        default="",
-        help="Tâches retirées du jeu (--selection, ex. RE)",
+        default=None,
+        help='Tâches retirées du jeu (--selection, obligatoire : ex. RE ; "" pour n\'en '
+        "retirer aucune)",
+    )
+    b.add_argument(
+        "--accepter-partiel",
+        action="store_true",
+        help="--selection : admettre des runs de candidats ou de jugement non « complet » "
+        "(candidats sans verdict comptés par Tâche au MANIFEST)",
     )
     b.add_argument("--llama", choices=["cpu", "cuda"], default="cpu", help="variante llama.cpp")
     b.add_argument("--racine", type=Path, default=None, help="racine de data/, eval/ et runs/")
@@ -1453,7 +1461,7 @@ def _liste(texte: str | None) -> list[str]:
 
 
 def _selection(args: argparse.Namespace, racine: Path) -> int:
-    from slmsp.core.erreurs import ManifesteInvalide
+    from slmsp.core.erreurs import ManifesteInvalide, ProvenanceInvalide, SourceSansLicence
     from slmsp.data.selection import lancer_selection
 
     verdicts = _liste(args.verdicts)
@@ -1461,6 +1469,7 @@ def _selection(args: argparse.Namespace, racine: Path) -> int:
         not args.candidats
         or not verdicts
         or not args.variante
+        or args.retirer is None
         or args.depuis
         or args.modele
         or args.taches
@@ -1469,7 +1478,8 @@ def _selection(args: argparse.Namespace, racine: Path) -> int:
         or args.sous_ensemble
     ):
         print(
-            "slmsp : --selection exige --candidats, --verdicts et --variante, et exclut "
+            "slmsp : --selection exige --candidats, --verdicts, --variante et --retirer "
+            '(--retirer "" pour n\'en retirer aucune), et exclut '
             "--depuis, --modele, --taches, --preferences, --nettoyage et --sous-ensemble",
             file=sys.stderr,
         )
@@ -1484,9 +1494,10 @@ def _selection(args: argparse.Namespace, racine: Path) -> int:
             variante=args.variante,
             registre=RegistreLicences.charger(racine=racine),
             juge=charger_config_donnees().juge_donnees.modele,
+            accepter_partiel=args.accepter_partiel,
             consigner=_consigner,
         )
-    except ManifesteInvalide as exc:
+    except (ManifesteInvalide, ProvenanceInvalide, SourceSansLicence, ValueError) as exc:
         print(f"slmsp : {exc}", file=sys.stderr)
         return int(CodeSortie.USAGE)
     rapport = resultat.rapport
@@ -1511,8 +1522,11 @@ def _build(args: argparse.Namespace) -> int:
     racine = _racine(args)
     if args.selection:
         return _selection(args, racine)
-    if args.candidats or args.verdicts or args.retirer:
-        print("slmsp : --candidats, --verdicts et --retirer exigent --selection", file=sys.stderr)
+    if args.candidats or args.verdicts or args.retirer is not None or args.accepter_partiel:
+        print(
+            "slmsp : --candidats, --verdicts, --retirer et --accepter-partiel exigent --selection",
+            file=sys.stderr,
+        )
         return int(CodeSortie.USAGE)
     if not args.depuis:
         print("slmsp : build exige --depuis RUN_ID", file=sys.stderr)
