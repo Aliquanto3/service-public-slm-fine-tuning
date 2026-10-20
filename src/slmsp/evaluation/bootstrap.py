@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
@@ -188,6 +188,7 @@ class LigneComparaison:
     ecart: float | None
     ic: Intervalle | None
     p_positif: float | None
+    n_valides: int = 0
 
 
 @dataclass(frozen=True)
@@ -205,20 +206,50 @@ class Resultat:
     comparaisons: list[Comparaison]
     bruit_qualite: dict[str, float | None]
     items_communs: dict[str, int]
+    avertissements: list[str] = field(default_factory=list)
+    tirages_partiels: int = 0
 
 
 def _scores_taches(run: RunCharge, ids: Mapping[str, list[str]]) -> dict[str, float]:
-    """Scores par Tâche (et Qualité) sur les `item_id` donnés (doublons admis)."""
+    """Scores par Tâche sur les `item_id` donnés (doublons admis) ; None écartés."""
     par_id = {item.id: item for item in run.items}
     scores: dict[str, float] = {}
     for code, liste in ids.items():
         valeur = run.score(code, [par_id[i] for i in liste], avec_second=False)
         if valeur is not None:
             scores[code] = valeur
-    qualite = _moyenne(list(scores.values()))
-    if qualite is not None:
-        scores[QUALITE] = qualite
     return scores
+
+
+def _ajouter_qualite(par_run: list[dict[str, float]]) -> bool:
+    """Ajoute la Qualité de chaque run, sur les Tâches définies dans **tous** les runs.
+
+    Retourne True si ce tirage a écarté des Tâches définies dans certains runs seulement.
+    """
+    definies = set.intersection(*(set(s) for s in par_run))
+    partiel = definies != set.union(*(set(s) for s in par_run))
+    for scores in par_run:
+        qualite = _moyenne([scores[c] for c in definies])
+        if qualite is not None:
+            scores[QUALITE] = qualite
+    return partiel
+
+
+def _avertissements(runs: Sequence[RunCharge], communs: Mapping[str, list[str]]) -> list[str]:
+    alertes: list[str] = []
+    for code in CODES:
+        nombres = [sum(1 for i in run.items if i.code == code) for run in runs]
+        if not any(nombres):
+            continue
+        n = len(communs.get(code, []))
+        if code not in communs:
+            alertes.append(f"tâche {code} retirée : absente ou sans item commun (items {nombres})")
+        elif any(x != n for x in nombres):
+            alertes.append(f"tâche {code} : {n} items communs sur {nombres} par run")
+    for run in runs:
+        if run.scores.jeu_version != runs[0].scores.jeu_version:
+            alertes.append(f"jeux différents : {run.run_id} en {run.scores.jeu_version}")
+    return alertes
 
 
 def comparer(runs: Sequence[RunCharge], *, tirages: int = 2000, graine: int = 7) -> Resultat:
@@ -232,15 +263,35 @@ def comparer(runs: Sequence[RunCharge], *, tirages: int = 2000, graine: int = 7)
     communs: dict[str, list[str]] = {}
     for code in CODES:
         listes = [{i.id for i in run.items if i.code == code} for run in runs]
-        if all(listes):
-            communs[code] = sorted(set.intersection(*listes))
+        commun = sorted(set.intersection(*listes))
+        if commun:
+            communs[code] = commun
+    avertissements = _avertissements(runs, communs)
     rng = random.Random(graine)
     tires: list[list[dict[str, float]]] = [[] for _ in runs]
+    partiels = 0
     for _ in range(tirages):
         tirage = {code: rng.choices(liste, k=len(liste)) for code, liste in communs.items()}
-        for rang, run in enumerate(runs):  # mêmes items pour tous les runs
-            tires[rang].append(_scores_taches(run, tirage))
+        du_tirage = [_scores_taches(run, tirage) for run in runs]  # mêmes items pour tous
+        partiels += _ajouter_qualite(du_tirage)
+        for rang, scores in enumerate(du_tirage):
+            tires[rang].append(scores)
     observes = [_scores_taches(run, communs) for run in runs]
+    if _ajouter_qualite(observes):
+        avertissements.append("Qualité observée calculée sur les seules Tâches définies partout")
+    if partiels:
+        avertissements.append(
+            f"Qualité : {partiels}/{tirages} tirages sur un sous-ensemble de Tâches "
+            "(Tâche sans score dans un des runs)"
+        )
+    for run, obs in zip(runs, observes, strict=True):
+        for code, valeur in obs.items():
+            attendu = run.scores.taches[code].score if code in run.scores.taches else None
+            if code != QUALITE and attendu is not None and abs(valeur - attendu) > 0.05:
+                avertissements.append(
+                    f"{run.run_id}, {code} : {valeur:.1f} sur items communs, "
+                    f"{attendu:.1f} dans scores.json"
+                )
     comparaisons = []
     for b in range(1, len(runs)):
         lignes = [
@@ -258,6 +309,8 @@ def comparer(runs: Sequence[RunCharge], *, tirages: int = 2000, graine: int = 7)
         comparaisons=comparaisons,
         bruit_qualite=bruit,
         items_communs={code: len(liste) for code, liste in communs.items()},
+        avertissements=avertissements,
+        tirages_partiels=partiels,
     )
 
 
@@ -275,9 +328,9 @@ def _ligne(
         if nom in ta and nom in tb
     ]
     if a is None or b is None or not ecarts:
-        return LigneComparaison(nom, a, b, None, None, None)
+        return LigneComparaison(nom, a, b, None, None, None, len(ecarts))
     return LigneComparaison(
-        nom, a, b, b - a, _ic(ecarts), sum(1 for e in ecarts if e > 0) / len(ecarts)
+        nom, a, b, b - a, _ic(ecarts), sum(1 for e in ecarts if e > 0) / len(ecarts), len(ecarts)
     )
 
 
@@ -295,13 +348,19 @@ def tableau_markdown(resultat: Resultat) -> str:
         "",
         "Items communs : " + ", ".join(f"{c} {n}" for c, n in resultat.items_communs.items()),
     ]
+    sortie += [f"Avertissement : {a}" for a in resultat.avertissements]
+    sortie += [
+        "",
+        "Note : le score de LC est plafonné quand le gain de Kandel-Moles du tirage passe "
+        "sous le seuil ; le plafond dépend donc du tirage.",
+    ]
     for comparaison in resultat.comparaisons:
         sortie += [
             "",
             f"### A = `{comparaison.reference}` ; B = `{comparaison.autre}`",
             "",
-            "| Tâche | A | B | Écart B − A | IC 95 % de l'écart | P(écart > 0) |",
-            "|---|---|---|---|---|---|",
+            "| Tâche | A | B | Écart B − A | IC 95 % de l'écart | P(écart > 0) | Tirages |",
+            "|---|---|---|---|---|---|---|",
         ]
         for ligne in comparaison.lignes:
             if ligne.ic is None:
@@ -311,7 +370,7 @@ def tableau_markdown(resultat: Resultat) -> str:
             p = "—" if ligne.p_positif is None else f"{ligne.p_positif:.3f}"
             sortie.append(
                 f"| {ligne.nom} | {_f(ligne.score_a)} | {_f(ligne.score_b)} | "
-                f"{_f(ligne.ecart, True)} | {ic} | {p} |"
+                f"{_f(ligne.ecart, True)} | {ic} | {p} | {ligne.n_valides} |"
             )
     sortie += ["", "Bruit items de la Qualité d'un run seul (demi-écart de l'IC 95 %) :", ""]
     sortie += [f"- `{run}` : ± {_f(bruit)}" for run, bruit in resultat.bruit_qualite.items()]

@@ -129,3 +129,49 @@ def test_cli_sortie_markdown(notations: tuple[Path, str, str], tmp_path: Path, c
     texte = sortie.read_text(encoding="utf-8")
     assert "| Tâche |" in texte and "Bruit items" in texte
     assert texte.strip() in capsys.readouterr().out
+
+
+class _Item:
+    def __init__(self, identifiant: str, code: str) -> None:
+        self.id, self.code = identifiant, code
+
+
+class _RunFactice(bootstrap.RunCharge):
+    """Run sans fichiers : score d'une Tâche = part d'items dont l'id est pair, ou None."""
+
+    def __init__(self, nom: str, items: list[_Item], sans_score: tuple[str, ...] = ()) -> None:
+        self.run_id, self.items, self._sans = nom, items, sans_score  # type: ignore[assignment]
+        self.scores = type("S", (), {"taches": {}, "jeu_version": "v1"})()  # type: ignore[assignment]
+
+    def score(self, tache: str, items: Any, *, avec_second: bool) -> float | None:
+        if tache in self._sans or not items:
+            return None
+        return 100 * sum(int(i.id[-1]) % 2 == 0 for i in items) / len(items)
+
+
+def _items(codes: dict[str, int]) -> list[_Item]:
+    return [_Item(f"{c}-{n:03d}", c) for c, k in codes.items() for n in range(k)]
+
+
+def test_items_differents_et_tache_absente_avertis(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bootstrap, "verifier_recalcul", lambda run: None)
+    a = _RunFactice("a", _items({"Q": 6, "CR": 4}))
+    b = _RunFactice("b", _items({"Q": 4}))
+    resultat = bootstrap.comparer([a, b], tirages=30, graine=1)
+    assert any("CR" in w and "retirée" in w for w in resultat.avertissements)
+    assert any("Q" in w and "4 items communs" in w for w in resultat.avertissements)
+    assert "Avertissement" in bootstrap.tableau_markdown(resultat)
+
+
+def test_qualite_sur_taches_definies_partout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bootstrap, "verifier_recalcul", lambda run: None)
+    a = _RunFactice("a", _items({"Q": 4, "CR": 4}))
+    b = _RunFactice("b", _items({"Q": 4, "CR": 4}), sans_score=("CR",))
+    resultat = bootstrap.comparer([a, b], tirages=30, graine=1)
+    assert resultat.tirages_partiels == 30
+    assert any("30/30" in w for w in resultat.avertissements)
+    qualite = next(x for x in resultat.comparaisons[0].lignes if x.nom == bootstrap.QUALITE)
+    q = next(x for x in resultat.comparaisons[0].lignes if x.nom == "Q")
+    assert qualite.score_a == q.score_a  # Qualité d'A sur Q seul, comme B
+    assert qualite.ecart == q.ecart
+    assert qualite.n_valides == 30

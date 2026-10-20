@@ -22,6 +22,8 @@ Bootstrap apparié : 2000 tirages, graine 7, IC 95% (percentiles). Écart = B �
 
 Items communs : Q 60, RD 40, CR 25, LC 25, CO 15, RE 15, CT 15, NR 30
 
+Revue : colonne « Tirages » (tirages valides) et note sur le plafond de LC ajoutées à la sortie ; avertissements si les ensembles de tâches ou d'items diffèrent (aucun ici). Chiffres inchangés.
+
 ### A = `20261018-112201-minicpm5-2b-e6f2` ; B = `20261020-020503-ft-minicpm5-2b-2083`
 
 | Tâche | A | B | Écart B − A | IC 95 % de l'écart | P(écart > 0) |
@@ -60,4 +62,4 @@ Bruit items de la Qualité d'un run seul (demi-écart de l'IC 95 %) :
 Bruit items de la Qualité d'un run seul : environ ± 2,6 à 3,9 points (IC 95 %). Les écarts de Qualité Baseline → M1 (−5,0 et −5,4) sortent de ce bruit (IC de l'écart [−9,2 ; −1,2] et [−9,3 ; −1,7]), mais v14 et v15 ne se distinguent pas entre eux à cette échelle. Q, RE, RD : IC de l'écart contenant 0.
 
 ## Auto Run Result
-Statut : review. Tests : `tests/evaluation/test_bootstrap.py` (4). Report : comparaison v14 vs v15 directe (passer v14 en A) non lancée ; variance d'entraînement non couverte (seuls les items sont rééchantillonnés).
+Statut : review. Tests : `tests/evaluation/test_bootstrap.py` (6). Report : comparaison v14 vs v15 directe (passer v14 en A) non lancée ; variance d'entraînement non couverte (seuls les items sont rééchantillonnés).
