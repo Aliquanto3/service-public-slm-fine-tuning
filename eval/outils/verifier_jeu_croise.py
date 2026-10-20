@@ -389,8 +389,7 @@ def prompt_correction(prompt: str) -> str:
     return (
         "Ta réponse précédente ne contenait pas d'objet JSON conforme (quatre clés : "
         "coherent, ambigu, fait_absent_de_la_source booléens, remarque texte). Réponds "
-        "uniquement par cet objet JSON, sans autre texte, avec une remarque courte.\n\n"
-        + prompt
+        "uniquement par cet objet JSON, sans autre texte, avec une remarque courte.\n\n" + prompt
     )
 
 

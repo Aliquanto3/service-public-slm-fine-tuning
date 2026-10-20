@@ -61,9 +61,10 @@ from typing import Any
 # Constantes : SPEC §2, §3, §5.2, §7 bis
 # ---------------------------------------------------------------------------
 CODES = ("Q", "RD", "CR", "LC", "CO", "RE", "CT", "NR")
-FICHIERS_ANNEXES = frozenset({"verdicts-croises.jsonl"})
+FICHIERS_ANNEXES = frozenset({"verdicts-croises.jsonl", "contestations.jsonl"})
 """Fichiers `.jsonl` admis à côté des brouillons d'un jeu de développement : verdicts de la
-contre-vérification croisée (`verifier_jeu_croise.py`), jamais lus comme brouillons (O4b)."""
+contre-vérification croisée (`verifier_jeu_croise.py`) et rejets contestés, jamais lus comme
+brouillons (O4b, O4c)."""
 TACHES = {
     "Q": "Question",
     "RD": "Recherche de données",

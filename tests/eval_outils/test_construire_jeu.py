@@ -1070,5 +1070,7 @@ def test_assembler_jeu_de_developpement(tmp_path):
     _brouillon(tmp_path, "Q", [_item("Q-501")], version="dev1")
     croises = tmp_path / "eval" / "construction" / "dev1" / "verdicts-croises.jsonl"
     croises.write_text('{"id": "Q-501"}\n', encoding="utf-8")
+    contestations = croises.parent / "contestations.jsonl"  # rejets contestés (O4c)
+    contestations.write_text('{"item_id": "Q-501"}\n', encoding="utf-8")
     assert cj.main(["assembler", "--version", "dev1", "--racine", str(tmp_path)]) == 0
     assert (tmp_path / "eval" / "jeu" / "dev1" / "items.jsonl").is_file()
