@@ -168,11 +168,11 @@ duree_totale_max_appel = 1800.0
 appels_paralleles = 8
 
 # Juge croisé Kimi (story 15.2, `data juger --juge kimi`) : troisième famille, décision d'Anaël
-# du 20/10. Identifiant OpenRouter à confirmer par Anaël (`slmsp eval juges-tiers --verifier`).
-# Sans raisonnement imposé : Kimi K2 répond directement.
+# du 20/10. Modèle `moonshotai/kimi-k2.6` (sorties structurées annoncées par OpenRouter),
+# décision de l'orchestrateur du 20/10. Sans raisonnement imposé.
 [juge_donnees.juges.kimi]
 # Identifiant OpenRouter du modèle (tarifé dans tarifs.toml).
-modele = "moonshotai/kimi-k2"
+modele = "moonshotai/kimi-k2.6"
 # Température : 0 pour un verdict reproductible.
 temperature = 0.0
 # Tokens de sortie maximum ; réservés au registre à chaque appel (pire cas).

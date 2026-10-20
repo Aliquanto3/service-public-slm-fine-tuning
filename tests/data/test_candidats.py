@@ -30,6 +30,7 @@ from slmsp.core.var import dossier_var
 from slmsp.data.candidats import (
     NOM_CANDIDATS,
     NOM_ECARTES,
+    SOURCES_JUGE_CROISE,
     candidats_depuis_run,
     lancer_candidats,
     texte_candidat,
@@ -43,6 +44,7 @@ from slmsp.data.juge_donnees import (
     charger_grilles,
     lancer_jugement,
 )
+from slmsp.data.nettoyage import Tokeniseur
 
 SLUG = "base-factice"
 CLES_SANS_TEXTE = {"session_id", "candidat_id", "source", "tache", "temperature", "graine"}
@@ -132,14 +134,24 @@ def ecrire_jeu(racine: Path, taches: Sequence[str] = ("LC", "LC", "CO")) -> str:
     return run.run_id
 
 
+PLAFOND = 40
+TOKENISEUR = Tokeniseur(compter=len, sha256="0" * 64)  # un caractère = un token (factice)
+
+
 def lancer(racine: Path, build: str, llm: LlmScripte, **options: Any) -> Any:
-    options = {"taches": ["LC", "CR"], "temperatures": [0.3, 0.7], **options}
+    options = {
+        "taches": ["LC", "CR"],
+        "temperatures": [0.3, 0.7],
+        "config": CONFIG,
+        **options,
+    }
     return lancer_candidats(
         racine=racine,
         build_run_id=build,
         slug=SLUG,
         llm=llm,
-        config=CONFIG,
+        plafond_tokens=PLAFOND,
+        tokeniseur=TOKENISEUR,
         consigner=lambda _m: None,
         **options,
     )
@@ -423,7 +435,7 @@ def test_juger_candidats_avec_deux_juges(tmp_path: Path) -> None:
     base = charger_config_donnees().juge_donnees
     assert base.pour_juge("deepseek") is base
     kimi = base.pour_juge("kimi")
-    assert kimi.modele == "moonshotai/kimi-k2" and kimi.effort_raisonnement is None
+    assert kimi.modele == "moonshotai/kimi-k2.6" and kimi.effort_raisonnement is None
     assert kimi.seuils == base.seuils
     with pytest.raises(ValueError, match="inconnu"):
         base.pour_juge("gpt")
@@ -488,6 +500,7 @@ def test_cli_validations(capsys: pytest.CaptureFixture[str]) -> None:
         + ["--taches", "CT"],
         ["data", "juger", "--depuis", "a", "--candidats", "b"],
         ["data", "juger", "--candidats", "b", "--juge", "gpt"],
+        ["data", "candidats", "--base", "x", "--temperatures", "0.3"],  # --build sans reprise
     ):  # fmt: skip
         assert main(argv) == int(CodeSortie.USAGE)
     capsys.readouterr()
@@ -502,4 +515,124 @@ def test_config_candidats_et_kimi() -> None:
     from slmsp.core.config import racine_projet
 
     tarifs = charger_tarifs(racine_projet() / "config" / "tarifs.toml")
-    assert "moonshotai/kimi-k2" in tarifs.modeles
+    assert "moonshotai/kimi-k2.6" in tarifs.modeles
+
+
+# --- Revue : reprise sans second paiement, fins anormales, nettoyage, garde de famille ------
+
+
+def test_interruption_annule_les_appels_en_file_et_reprise_sans_repayer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import slmsp.data.candidats as module
+
+    build = ecrire_jeu(tmp_path, ("LC",) * 6)
+    banc = _banc(tmp_path / "banc")
+    banc.faux.texte_defaut = lambda _corps: "<deepseek-factice>"
+    config = CONFIG.model_copy(update={"appels_paralleles": 1})
+    ligne_candidat = module._ligne_candidat
+
+    def panne(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["source"].startswith("openrouter:"):
+            raise OSError("<disque-plein-factice>")
+        return ligne_candidat(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_ligne_candidat", panne)
+    options = {"temperatures": [0.3], "deepseek_taches": ["LC"], "config": config}
+    with pytest.raises(OSError):
+        lancer(tmp_path, build, LlmScripte("<x>"), client=banc.client(), **options)
+    payes = len(banc.faux.corps())
+    assert payes <= 2  # un seul fil : le premier appel et au plus celui en cours, pas la file
+    run_id = sorted((tmp_path / "runs" / "data-candidats").iterdir())[0].name
+
+    monkeypatch.setattr(module, "_ligne_candidat", ligne_candidat)
+    suite = lancer(
+        tmp_path, build, LlmScripte("<y>"), client=banc.client(), reprendre_run_id=run_id,
+        **options,
+    )  # fmt: skip
+    assert suite.statut == "complet"
+    assert len(banc.faux.corps()) == 6  # chaque requête payée une seule fois en tout
+    distants = [c for c in lire(suite.run, NOM_CANDIDATS) if c["source"].startswith("open")]
+    assert len(distants) == 6 == len({c["cle"] for c in distants})
+    assert suite.rapport["cout_openrouter_eur"] == pytest.approx(F.COUT * (6 - payes))
+
+
+@pytest.mark.parametrize("fin", ["content_filter", "error", None])
+def test_openrouter_fin_anormale_ecartee(tmp_path: Path, fin: str | None) -> None:
+    build = ecrire_jeu(tmp_path, ("LC",))
+    banc = _banc(tmp_path / "banc")
+    banc.faux.reponses = [{"texte": "<deepseek-factice>", "finish_reason": fin}]
+    resultat = lancer(
+        tmp_path, build, LlmScripte("<x>"), temperatures=[0.3],
+        deepseek_taches=["LC"], client=banc.client(),
+    )  # fmt: skip
+    ecartes = lire(resultat.run, NOM_ECARTES)
+    assert [(e["motif"], e["finish_reason"]) for e in ecartes] == [("interrompue", fin)]
+    assert not [c for c in lire(resultat.run, NOM_CANDIDATS) if c["source"].startswith("open")]
+
+
+def test_cout_des_appels_echoues_compte(tmp_path: Path) -> None:
+    from slmsp.fournisseurs.client import ErreurApiFournisseur
+
+    build = ecrire_jeu(tmp_path, ("LC",))
+    client = _banc(tmp_path / "banc").client()
+
+    def echec(*_args: Any, **_kwargs: Any) -> Any:
+        raise ErreurApiFournisseur("<echec-factice>", 200, 0.25)
+
+    client.appeler = echec  # type: ignore[method-assign]
+    resultat = lancer(
+        tmp_path, build, LlmScripte("<x>"), temperatures=[0.3],
+        deepseek_taches=["LC"], client=client,
+    )  # fmt: skip
+    assert resultat.statut == "partiel-erreur"
+    assert resultat.rapport["cout_openrouter_eur"] == pytest.approx(0.25)
+
+
+def test_reprise_aux_reglages_divergents_refusee(tmp_path: Path) -> None:
+    build = ecrire_jeu(tmp_path, ("LC", "LC"))
+    with pytest.raises(RuntimeError):
+        lancer(tmp_path, build, LlmScripte("<a>", erreur_apres=1))
+    run_id = sorted((tmp_path / "runs" / "data-candidats").iterdir())[0].name
+    llm = LlmScripte("<b>")
+    for divergence in (
+        {"temperatures": [0.5]},
+        {"taches": ["LC"]},
+        {"config": CONFIG.model_copy(update={"graine": 8})},
+    ):
+        with pytest.raises(ManifesteInvalide, match="divergents"):
+            lancer(tmp_path, build, llm, reprendre_run_id=run_id, **divergence)
+    assert llm.appels == []
+
+
+def test_texte_juge_est_le_texte_appris(tmp_path: Path) -> None:
+    build = ecrire_jeu(tmp_path, ("LC",))
+    trop_long = "<x>" * PLAFOND
+    llm = LlmScripte("Voici le texte :\n\n<a-factice>", trop_long, "\n \n")
+    resultat = lancer(tmp_path, build, llm, temperatures=[0.3, 0.7, 1.0])
+    motifs = sorted(e["motif"] for e in lire(resultat.run, NOM_ECARTES))
+    assert motifs == ["longueur", "vide"]  # la sortie trop longue et la sortie blanche
+    lecteur = _Lecteur([ligne_sft(1).meta.session_id])
+    candidats, _ = candidats_depuis_run(resultat.run.run_id, lecteur, ["LC"], racine=tmp_path)
+    assert sorted(c.texte for c in candidats) == ["<a-factice>", "<mistral-factice>"]
+
+
+def test_re_refuse_et_juge_croise_ne_note_que_deepseek(tmp_path: Path) -> None:
+    build = ecrire_jeu(tmp_path, ("LC", "RE"))
+    with pytest.raises(ValueError, match="RE"):
+        lancer(tmp_path, build, LlmScripte("<x>"), taches=["RE"])
+    banc = _banc(tmp_path / "banc")
+    banc.faux.texte_defaut = lambda _corps: "<deepseek-factice>"
+    resultat = lancer(
+        tmp_path, build, LlmScripte("<x>"), taches=["LC"], temperatures=[0.3],
+        deepseek_taches=["LC"], client=banc.client(),
+    )  # fmt: skip
+    lecteur = _Lecteur([ligne_sft(1).meta.session_id])
+    # Le journal du banc n'est pas celui de `var/` : seul le filtrage par source est relu ici.
+    candidats, ecartes = candidats_depuis_run(
+        resultat.run.run_id, lecteur, ["LC"], racine=tmp_path, sources=SOURCES_JUGE_CROISE
+    )
+    assert ecartes.get("autre_source") == 2  # Mistral et local écartés
+    assert ecartes.get("texte_introuvable", 0) + len(candidats) == 1
+    assert main(["data", "candidats", "--build", "b", "--base", "x", "--temperatures", "0.3",
+                 "--taches", "RE"]) == int(CodeSortie.USAGE)  # fmt: skip

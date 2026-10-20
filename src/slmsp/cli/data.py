@@ -41,8 +41,9 @@ et RE par Mistral (`usage = validation`, appels payants, jamais le Juge Claude).
 candidates par le juge de données DeepSeek (ou le juge croisé Kimi) via OpenRouter
 (`slmsp.data.juge_donnees`, story O1, appels payants, usage `juge-donnees-openrouter`) et écrit
 `runs/data-juger/<run_id>/` ; jamais le Juge Claude, rien n'est lu sous `eval/`. `--candidats`
-juge tous les candidats d'un run `data candidats` (verdicts par `candidat_id`, story 15.2).
-`candidats --build BUILD_RUN_ID --base SLUG --temperatures T1,T2 [--taches CR,RE,LC]
+juge les candidats d'un run `data candidats` (verdicts par `candidat_id`, story 15.2) ; le juge
+croisé `--juge kimi` n'y note par défaut que les candidats DeepSeek (`--toutes-sources` : tous).
+`candidats --build BUILD_RUN_ID --base SLUG --temperatures T1,T2 [--taches CR,LC]
 [--deepseek-taches LC] [--variante {cpu,cuda}] [--plafond-estime EUR] [--reprendre RUN_ID]`
 produit `runs/data-candidats/<run_id>/candidats.jsonl` (`slmsp.data.candidats`, story 15.2) : la
 cible Mistral de chaque ligne, une sortie du Modèle de base par température (conversation
@@ -178,6 +179,10 @@ def _taches_candidates(valeur: str) -> list[str]:
     from slmsp.data.candidats import TACHES_CANDIDATES
 
     taches = [t.strip() for t in valeur.split(",") if t.strip()]
+    if "RE" in taches:
+        raise argparse.ArgumentTypeError(
+            "RE : aucune grille de jugement de données, donc aucun candidat RE (décision du 20/10)"
+        )
     if not taches or any(t not in TACHES_CANDIDATES for t in taches):
         raise argparse.ArgumentTypeError(
             f"Tâches attendues parmi {', '.join(TACHES_CANDIDATES)} : {valeur!r}"
@@ -409,7 +414,13 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
         "--juge",
         choices=["deepseek", "kimi"],
         default=None,
-        help="juge OpenRouter (défaut : deepseek, ou celui du run repris) ; kimi = juge croisé",
+        help="juge OpenRouter (défaut : deepseek, ou celui du run repris) ; kimi = juge croisé, "
+        "qui ne note par défaut que les candidats DeepSeek d'un run --candidats",
+    )
+    j.add_argument(
+        "--toutes-sources",
+        action="store_true",
+        help="avec --candidats --juge kimi : noter aussi les candidats Mistral et locaux",
     )
     j.add_argument(
         "--taches",
@@ -440,18 +451,21 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
         help="candidats multiples de cibles : Mistral, base locale échantillonnée, DeepSeek",
         description="Candidats de sélection (story 15.2) : candidats.jsonl, textes en journal.",
     )
-    c.add_argument("--build", required=True, metavar="BUILD_RUN_ID", help="run data-build")
+    c.add_argument(
+        "--build", metavar="BUILD_RUN_ID", help="run data-build (requis sans --reprendre)"
+    )
     c.add_argument(
         "--taches",
         type=_taches_candidates,
         default=None,
-        metavar="CR,RE,LC",
-        help="Tâches des candidats (défaut : CR, RE, LC)",
+        metavar="CR,LC",
+        help="Tâches des candidats (défaut : CR, LC ; RE n'a pas de grille de jugement)",
     )
-    c.add_argument("--base", required=True, metavar="SLUG", help="Modèle de base local (slug)")
+    c.add_argument(
+        "--base", metavar="SLUG", help="Modèle de base local (slug, requis sans --reprendre)"
+    )
     c.add_argument(
         "--temperatures",
-        required=True,
         type=_temperatures,
         metavar="0.3,0.7",
         help="une sortie de la base par température",
@@ -459,7 +473,7 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
     c.add_argument(
         "--deepseek-taches",
         type=_taches_candidates,
-        default=[],
+        default=None,
         metavar="LC",
         help="Tâches qui reçoivent aussi un candidat DeepSeek (OpenRouter, payant)",
     )
@@ -471,7 +485,12 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
         metavar="EUR",
         help="refus avant tout appel si le coût OpenRouter pire cas estimé dépasse ce montant",
     )
-    c.add_argument("--reprendre", metavar="RUN_ID", help="run data-candidats à compléter")
+    c.add_argument(
+        "--reprendre",
+        metavar="RUN_ID",
+        help="run data-candidats à compléter (réglages relus du run ; un argument divergent "
+        "est refusé)",
+    )
     c.add_argument("--racine", type=Path, default=None, help="racine de data/, eval/ et runs/")
     c.set_defaults(func=_candidats)
 
@@ -1076,7 +1095,7 @@ def _validate(args: argparse.Namespace) -> int:
 def _juger(args: argparse.Namespace) -> int:
     from slmsp.budget.registre import RegistreBudget
     from slmsp.core.var import dossier_var
-    from slmsp.data.candidats import candidats_depuis_run, config_candidats
+    from slmsp.data.candidats import SOURCES_JUGE_CROISE, candidats_depuis_run, config_candidats
     from slmsp.data.juge_donnees import (
         TACHES_JUGEES,
         JugeDonnees,
@@ -1094,6 +1113,7 @@ def _juger(args: argparse.Namespace) -> int:
     racine = _racine(args)
     depuis, taches, limite, nom_juge = args.depuis, args.taches, args.limite, args.juge
     candidats_id = args.candidats
+    sources_run: Any = ...
     if args.reprendre is not None:
         config_run = config_du_run(args.reprendre, racine)
         depuis = config_run["depuis"]
@@ -1102,6 +1122,7 @@ def _juger(args: argparse.Namespace) -> int:
         nom_juge = nom_juge or config_run.get("juge_nom")
         if config_run.get("origine") == "candidats":
             candidats_id = depuis
+            sources_run = config_run.get("sources")
     taches = list(taches or TACHES_JUGEES)
     nom_juge = nom_juge or "deepseek"
     config = charger_config_donnees().juge_donnees
@@ -1110,12 +1131,21 @@ def _juger(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"slmsp : {exc}", file=sys.stderr)
         return int(CodeSortie.USAGE)
+    sources: list[str] | None = None
     if candidats_id is not None:
+        if sources_run is not ...:
+            sources = sources_run
+        elif nom_juge != "deepseek" and not args.toutes_sources:
+            sources = list(SOURCES_JUGE_CROISE)
+        if sources is not None:
+            print(f"juge {nom_juge} : candidats des sources {', '.join(sources)} seulement")
         generation = config_candidats(candidats_id, racine)["generate_run_id"]
         lecteur = LecteurGeneration(
             ouvrir_generation(generation, racine), _journal_lecture(), racine
         )
-        candidats, ecartes = candidats_depuis_run(candidats_id, lecteur, taches, racine=racine)
+        candidats, ecartes = candidats_depuis_run(
+            candidats_id, lecteur, taches, racine=racine, sources=sources
+        )
         depuis = candidats_id
         if ecartes:
             print(f"candidats écartés : {ecartes}")
@@ -1145,6 +1175,7 @@ def _juger(args: argparse.Namespace) -> int:
         config_run={
             "juge_nom": nom_juge,
             "origine": "candidats" if candidats_id is not None else "generation",
+            "sources": sources,
         },
         consigner=_consigner,
     )
@@ -1167,8 +1198,9 @@ def _candidats(args: argparse.Namespace) -> int:
     from slmsp.budget.registre import RegistreBudget
     from slmsp.core.artefacts import NOM_JOURNAL_GENERATEUR_OPENROUTER
     from slmsp.core.var import dossier_var
-    from slmsp.data.candidats import TACHES_CANDIDATES, lancer_candidats
+    from slmsp.data.candidats import TACHES_CANDIDATES, config_candidats, lancer_candidats
     from slmsp.data.juge_donnees import PlafondEstimeDepasse
+    from slmsp.evaluation.config import charger_evaluation
     from slmsp.fournisseurs.client import (
         OPENROUTER,
         ClientCompatibleOpenAI,
@@ -1180,8 +1212,24 @@ def _candidats(args: argparse.Namespace) -> int:
 
     racine = _racine(args)
     config = charger_config_donnees().candidats
-    taches = list(args.taches or TACHES_CANDIDATES)
-    deepseek = list(args.deepseek_taches)
+    build, base, temperatures = args.build, args.base, args.temperatures
+    taches, deepseek = args.taches, args.deepseek_taches
+    if args.reprendre is not None:
+        # Réglages relus du run ; un argument explicite divergent est refusé par lancer_candidats.
+        precedent = config_candidats(args.reprendre, racine)
+        build = build or precedent.get("build_run_id")
+        base = base or str(precedent.get("base") or "").removeprefix("slm:") or None
+        temperatures = temperatures or precedent.get("temperatures")
+        taches = taches or precedent.get("taches")
+        deepseek = deepseek if deepseek is not None else precedent.get("deepseek_taches")
+    if not build or not base or not temperatures:
+        print(
+            "slmsp : --build, --base et --temperatures sont requis sans --reprendre",
+            file=sys.stderr,
+        )
+        return int(CodeSortie.USAGE)
+    taches = list(taches or TACHES_CANDIDATES)
+    deepseek = list(deepseek or [])
     if any(t not in taches for t in deepseek):
         print("slmsp : --deepseek-taches doit figurer dans --taches", file=sys.stderr)
         return int(CodeSortie.USAGE)
@@ -1202,18 +1250,19 @@ def _candidats(args: argparse.Namespace) -> int:
         )
     try:
         with ServeurLlama(
-            charger_config_modele(args.base),
+            charger_config_modele(base),
             args.variante,
-            slug=args.base,
+            slug=base,
         ) as serveur:
             resultat = lancer_candidats(
                 racine=racine,
-                build_run_id=args.build,
+                build_run_id=build,
                 taches=taches,
-                slug=args.base,
-                temperatures=args.temperatures,
+                slug=base,
+                temperatures=temperatures,
                 llm=serveur.client(),
                 config=config,
+                plafond_tokens=charger_evaluation().generation.max_tokens,
                 deepseek_taches=deepseek,
                 client=client,
                 plafond_estime_eur=args.plafond_estime,
