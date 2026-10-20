@@ -1,3 +1,10 @@
+---
+title: 'O1 — Juge de données (slmsp data juger)'
+type: 'feature'
+created: '2026-10-20'
+status: 'review'
+---
+
 # Spec O1 — Juge de données (`slmsp data juger`)
 
 Méthodologie v2 (`plan-methodo-2026-10-20.md` §2 principe 3, §4 O1, §7 bis). Story à risque : relue avant code.
@@ -59,3 +66,39 @@ Relecture du 2026-10-20 (reviewer, avant code), contre `judge/tiers.py`, `fourni
 | 7 | medium | Contrôle des extraits « normalisation des espaces » seulement : les modèles changent apostrophes et guillemets typographiques, d'où des extraits valides retirés. | Normalisation étendue. |
 | 8 | low | `--depuis` sur un run `build` : `data/train/` n'est pas dans la liste d'accès du lecteur `data`. | Retiré (generate ou candidats seulement). |
 | 9 | low | Identifiant de candidat non défini, alors que O3 et C5 joignent dessus. | `candidat_id` = `mistral:<appel_id>` ou `slm:<appel_local_id>`. |
+
+## Auto Run Result
+
+Implémentation du 2026-10-20 (branche `story/o1-juge-donnees`), aucun appel réel.
+
+**Fichiers.** `src/slmsp/data/juge_donnees.py` (bibliothèque et run), `src/slmsp/fournisseurs/lecture.py` (`extraire_json` déplacé, importé par `judge/tiers.py`, comportement inchangé), `src/slmsp/fournisseurs/journal.py` (`NOM_JOURNAL_JUGE_DONNEES = "appels-juge-donnees.sqlite"`), `src/slmsp/data/config.py` (`JugeDonneesConfig`, `CRITERES_JUGE_DONNEES`), `src/slmsp/cli/data.py` (`slmsp data juger`), `config/donnees.toml` (`[juge_donnees]`), `config/budgets.toml` (imputation `juge-donnees-openrouter = "openrouter"`, aucun poste ni plafond), `config/prompts/juge-donnees/{cr,lc,ct}.md`, `tests/data/test_juge_donnees.py` (28 tests).
+
+**Contrat de bibliothèque (O6a).**
+```python
+juge = JugeDonnees(config: JugeDonneesConfig, client: ClientCompatibleOpenAI,
+                   grilles=charger_grilles(), cache=indexer_cache(racine))
+v: VerdictDonnees = juge.juger_candidat(tache, source, candidat)
+```
+- `VerdictDonnees` : `tache`, `cle`, `verdict` (`accepte` | `refuse` | `invalide` | `non-juge`), `notes` (CR : + `couverture`), `listes`, `motifs`, `extraits` (vérifiés), `extraits_invalides`, `verdict_modele`, `cout_eur`, `depuis_cache`, `motif`, `appel_ids` ; `v.ligne()` = ligne JSON à écrire par l'appelant (qui ajoute `session_id`, `candidat_id` et `seuils`, comme `lancer_jugement`).
+- Aucune écriture de run. `BudgetEpuise` et `ErreurApiFournisseur` sont propagées. Le cache en mémoire est complété après chaque verdict `accepte`/`refuse`.
+- `candidats_depuis_generation(LecteurGeneration, taches) -> (list[Candidat], ecartees)` ; `Candidat(candidat_id, session_id, tache, source, texte)`, `candidat_id = mistral:<appel_id final>`.
+
+**Décisions prises seul (solution simple et réversible).**
+1. `juger_candidat` est une méthode de `JugeDonnees` (porte config, client, grilles, cache) plutôt qu'une fonction libre.
+2. `--limite N` = au plus N candidats **par Tâche** (calibrage équilibré).
+3. `--depuis` accepte seulement un run `data-generate` ; les runs candidats O2 (`slm:<id>`) viendront avec O2 (report).
+4. CR sans décision ni action dans la transcription : `couverture = 1`.
+5. Motif de plus de 300 caractères : tronqué, pas refusé. Sortie illisible ou hors schéma : une relance, puis `invalide` (ni cache, écrit dans `verdicts.jsonl`, compté au rapport).
+6. Sortie interrompue : `non-juge`, non écrite dans `verdicts.jsonl`, run `partiel-erreur` (rejouable par `--reprendre`).
+7. Cache : verdict recalculé avec les seuils courants à la relecture ; un verdict `invalide` n'est jamais réutilisé.
+8. Rapport : `bilan.jsonl` à chaque invocation (taux sur tout `verdicts.jsonl`) ; `rapport.json` écrit seulement quand le run finit `complet` (un fichier de run n'est jamais réécrit).
+9. Schéma JSON écrit à la main (sans `minimum`, `maxLength` ni `$ref`, mal acceptés en mode strict par certains hébergeurs) ; les bornes sont contrôlées par le code.
+10. Normalisation des extraits : NFC, espaces (insécables compris), apostrophes et guillemets typographiques (« » ramenés à `"`, espaces autour retirés), casse inchangée.
+
+**Grilles** : rédigées par l'outillage, critères et échelles du test, sans exemple de réponse (D1) ; à relire par Anaël avant la première campagne (mémoire « relecture avant entraînement »).
+
+**Calibrage réel (orchestrateur).** Exemple sur le dernier run `generate` complet avec CR, LC, CT (77 + 80 + 35 candidats) :
+`slmsp data juger --depuis 20261019-225253-generate-9ba4 --limite 10 --plafond-estime 0.5`
+Estimation (tarif majoré de `tarifs.toml` : 0,5 $ / 1,0 $ par Mtok) : environ 0,005 € par candidat (≈ 4 000 tokens d'entrée, 3 500 de sortie estimés), pire cas ≈ 0,011 € ; calibrage de 30 candidats ≈ 0,15 € (pire cas ≈ 0,35 €) ; run complet de 192 candidats ≈ 1 € (pire cas ≈ 2,1 €).
+
+**Reports.** Entrée `--depuis` sur un run candidats O2 (avec O2) ; RE et CO (étage 2).
