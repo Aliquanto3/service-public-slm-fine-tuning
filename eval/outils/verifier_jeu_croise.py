@@ -48,6 +48,9 @@ NOM_VERDICTS = "verdicts-croises.jsonl"
 NOM_RAPPORT = "rapport-verification-croisee.json"
 USAGE_BUDGET = "juge-tiers-openrouter"
 DEFAUT_JUGES = ("deepseek", "glm")
+CLES_NON_TEXTE = frozenset({"consigne", "type"})
+"""Clés d'entrée ignorées par la disjonction : la consigne et le type de courrier CT, valeurs
+d'un vocabulaire fermé (« accusé de réception ») communes à tous les jeux (story O4b)."""
 
 Appelant = Callable[[str, str], str]
 """`appeler(nom_du_juge, prompt) -> texte brut de la réponse` (injecté dans les tests)."""
@@ -81,7 +84,7 @@ def _textes(valeur: Any) -> Iterator[str]:
         yield valeur
     elif isinstance(valeur, Mapping):
         for cle, sous in valeur.items():
-            if cle != "consigne":
+            if cle not in CLES_NON_TEXTE:
                 yield from _textes(sous)
     elif isinstance(valeur, list):
         for sous in valeur:
@@ -116,7 +119,7 @@ def urls_item(item: Mapping[str, Any]) -> set[str]:
 
 
 def textes_item(item: Mapping[str, Any]) -> list[str]:
-    """Textes de `entree` (hors `consigne`), normalisés."""
+    """Textes de `entree` (hors `consigne` et `type`), normalisés."""
     return [t for t in (_normaliser(x) for x in _textes(item.get("entree"))) if t]
 
 

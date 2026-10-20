@@ -346,3 +346,15 @@ def test_item_modifie_reverifie(depot: Path) -> None:
     ecrire(depot / "eval/construction/dev1/Q.jsonl", items)
     assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
     assert set(appels) == {items[1]["id"]}
+
+
+def test_type_de_courrier_commun_ignore(depot: Path) -> None:
+    """Le type CT (vocabulaire fermé) n'est ni un texte identique ni un recouvrement (O4b)."""
+    ct = lambda i, t: {  # noqa: E731
+        "id": i,
+        "tache": "CT",
+        "entree": {"type": "accusé de réception", "consigne": "<c>", "objet": t},
+        "provenance": [{"source": "<s>"}],
+    }
+    ecrire(depot / "eval/jeu/v1.1/items.jsonl", [ct("CT-001", mots("d", 12))])
+    assert vjc.controler_disjonction([ct("CT-501", mots("e", 12))], depot) == []
