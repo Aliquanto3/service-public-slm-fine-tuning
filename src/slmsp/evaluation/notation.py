@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -111,6 +111,19 @@ class Juges:
     """Juge principal : `claude` ou le nom d'un juge tiers ; inscrit dans `scores.json`."""
 
 
+def jeu_sans_second_juge(jeu: str | None) -> bool:
+    """Vrai pour tout jeu de développement (`dev*`) : le second juge Mistral n'y tourne jamais."""
+    return jeu is not None and jeu.startswith("dev")
+
+
+def _juges_du_jeu(juges: Juges, jeu_version: str) -> Juges:
+    """Retire le second juge d'un jeu `dev*`, quelle que soit la façon dont `juges` a été ouvert."""
+    if juges.second is None or not jeu_sans_second_juge(jeu_version):
+        return juges
+    description = {k: v for k, v in juges.description.items() if k != JUGE_SECOND}
+    return replace(juges, second=None, description=description)
+
+
 def jeu_du_run(depuis: str, racine: str | Path | None = None) -> str:
     """Version du jeu du run de génération `depuis` (pour choisir les juges avant la notation)."""
     return ouvrir_run(depuis, racine=_racine(racine)).manifeste.jeu_version or ""
@@ -140,6 +153,8 @@ def ouvrir_juges(
         raise ValueError(f"mode d'appel inconnu : {mode_appel!r} (attendu : batch, direct)")
     cfg_jeu = config.jeux.get(jeu) if jeu is not None else None
     cfg_jeu = cfg_jeu or ConfigJeuJuge()
+    if jeu_sans_second_juge(jeu):  # tout jeu dev*, section dédiée ou non (story 15.4)
+        cfg_jeu = cfg_jeu.model_copy(update={"second_juge": False})
     registre = RegistreBudget()
     if cfg_jeu.juge_principal is not None:
         from slmsp.evaluation.juges_tiers import ouvrir_juge_tiers
@@ -514,6 +529,7 @@ def _noter_dans(
     manifeste_sha: str | None,
     dire: Rapporteur,
 ) -> RapportNotation:
+    juges = _juges_du_jeu(juges, jeu_version)
     ok, controles, demandes, non_jugeables = _demandes(selection, generations, evaluation)
     for item in ok:
         run.ajouter_jsonl(
