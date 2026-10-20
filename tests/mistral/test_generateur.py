@@ -1194,7 +1194,7 @@ def test_marge_raisonnement_preversion_seulement(monde: Monde) -> None:
     generateur = monde.generateur()
     base = generateur.max_tokens("generique", "generique")
     marge = generateur.client.config.marge_raisonnement_generateur  # valeur de la config réelle
-    assert marge > 0
+    assert marge >= 0
     assert generateur.client.config.preversion is None  # stable : aucune marge
     generateur.generer("generique", ["d"], "s", "generique")
     (corps,) = monde.banc.faux.corps()

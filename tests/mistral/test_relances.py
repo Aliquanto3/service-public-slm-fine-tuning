@@ -257,3 +257,23 @@ def test_interruption_pendant_l_attente(banc: Any) -> None:
     (reservation,) = banc.lignes_registre()
     assert reservation["etat"] == "regularisee" and reservation["montant_reel_eur"] == 0
     assert len(banc.faux.requetes) == 1
+
+
+def test_retry_after_plausible_attendu_avec_la_config_reelle(banc: Any) -> None:
+    from slmsp.mistral.config import charger_mistral
+
+    reelle = charger_mistral()
+    attente = 400.0
+    assert attente <= reelle.attente_totale_max
+    banc.faux.reponses.extend([(429, {"Retry-After": str(int(attente))})])
+    reglage = config(
+        banc,
+        attente_totale_max=reelle.attente_totale_max,
+        delai_appel=reelle.delai_appel,
+        delai_lecture=reelle.delai_lecture,
+        duree_totale_max_appel=reelle.duree_totale_max_appel,
+        reessais_max=reelle.reessais_max,
+    )
+    reponse = appeler(banc.client(reglage))
+    assert reponse.texte == "<verdict-factice>"
+    assert banc.attentes == [attente]
