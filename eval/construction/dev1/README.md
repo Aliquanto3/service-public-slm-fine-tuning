@@ -33,12 +33,12 @@ Premier passage (DeepSeek V4 Pro, GLM-5.3) : 76 retenus, 30 rejetés, 54 incompl
 
 ## Revérification (consigne 3) et corrections O4d
 
-Revérification des 160 items : 123 retenus, 37 rejetés. Les 37 sont corrigés en `version_item` + 1, avec un verdict de construction O4d dans `verification/` ; aucun n'est remplacé. Deux causes communes :
-- **CR** : la consigne demandait les « points abordés », que la grille ne note pas. Elle demande désormais les participants, les décisions et les actions, sur les 20 CR. CR-518 gagne aussi une décision, la date du prochain comité.
+Revérification des 160 items : 123 retenus, 37 rejetés. Les 37 passent en `version_item` + 1, avec un verdict de construction O4d dans `verification/` ; aucun n'est remplacé. Deux causes communes :
+- **CR** : la consigne demande les « points abordés », qu'aucune clé du schéma CR ne porte (critère Structure seulement). Elle est conservée, pour rester comparable à v1.1 ; les 6 CR rejetés pour ce motif attendent une décision de l'orchestrateur. CR-518 et CR-511 gagnent une décision (date de la prochaine réunion).
 - **NR** : la consigne ou les critères laissaient la forme ouverte (ordre, format, démarche de calcul, libellés). Consignes et critères sont précisés sur les 8 NR rejetés.
 
 Les autres items sont corrigés au cas par cas : extraits complétés (Q-503, Q-511), référence alignée sur la source (Q-519, LC-504, LC-507, RE-501, RE-510, RE-515), expéditeur fourni (CT), « pré-demande » (CO-514), extrait de cassette en provenance (RD-501, RD-519), `filter_operator` obligatoire (RD-505), public ou sujets de la consigne précisés (RE-502, RE-520). Détail : `_bmad-output/implementation-artifacts/spec-o4d-dev1-remplacements.md`.
 
 ## Reste à faire (orchestrateur)
 
-Revérification des 49 items modifiés (`verifier_jeu_croise.py verifier --version dev1 --juges deepseek,glm` : les 111 autres sont repris à empreinte égale), réassemblage, puis gel `relu-llm`.
+Revérification des 37 items modifiés (`verifier_jeu_croise.py verifier --version dev1 --juges deepseek,glm` : les 123 autres sont repris à empreinte égale), réassemblage, puis gel `relu-llm`.
