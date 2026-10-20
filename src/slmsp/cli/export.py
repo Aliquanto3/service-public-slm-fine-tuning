@@ -46,6 +46,7 @@ from slmsp.fetch.verifications import GgufInvalide, lire_metadonnees_gguf
 from slmsp.inference.serveur import VARIANTES, ServeurLlama, charger_config_modele
 from slmsp.net.client import client_local
 from slmsp.train import export as train_export
+from slmsp.train import purge
 
 CLE_TEMPLATE: Final = "tokenizer.chat_template"
 CLE_ARCHITECTURE: Final = "general.architecture"
@@ -70,9 +71,30 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
         "GGUF F16 puis quantifie en Q4_K_M (outils du tag de config/llamacpp.toml), contrôle "
         "le chat template embarqué et re-teste le tool calling sur le Q4_K_M.",
     )
-    source = p.add_mutually_exclusive_group(required=True)
+    p.add_argument(
+        "action",
+        nargs="?",
+        choices=["purger"],
+        help="`purger` : supprime hf-f16/ et modele-f16.gguf d'un export noté "
+        "(--depuis EXPORT_RUN_ID, ou --tous-notes)",
+    )
+    source = p.add_mutually_exclusive_group()
     source.add_argument("--depuis", metavar="TRAIN_RUN_ID", help="run d'entraînement complet")
     source.add_argument("--base", metavar="SLUG", help="export témoin de la base, sans adaptateur")
+    p.add_argument(
+        "--purger-intermediaires",
+        action="store_true",
+        help="après un export complet au Q4_K_M valide, supprime hf-f16/ et modele-f16.gguf",
+    )
+    p.add_argument(
+        "--tous-notes", action="store_true", help="avec `purger` : tous les exports notés"
+    )
+    p.add_argument(
+        "--forcer-non-note",
+        action="store_true",
+        help="avec `purger --depuis` : purge même sans notation référençant l'export",
+    )
+    p.add_argument("--dry-run", action="store_true", help="avec `purger` : liste sans supprimer")
     p.add_argument(
         "--variante",
         choices=VARIANTES,
@@ -195,6 +217,11 @@ def _exporter(args: argparse.Namespace) -> int:
     from slmsp.evaluation import modele_ref  # noqa: PLC0415
 
     racine = _racine(args)
+    if args.action == "purger":
+        return _purger(args, racine)
+    if args.depuis is None and args.base is None:
+        print("slmsp : export : --depuis ou --base requis (ou `export purger`)")
+        return int(CodeSortie.USAGE)
     if args.depuis is not None:
         source = train_export.source_depuis_run(args.depuis, racine=racine)
     else:
@@ -217,11 +244,47 @@ def _exporter(args: argparse.Namespace) -> int:
         resolu = modele_ref.resoudre(ref, quantification, racine=racine)
         print(f"{ref} {quantification} : {resolu.gguf.name} (précision {resolu.precision})")
     if args.sans_sonde:
-        return int(CodeSortie.SUCCES)
-    code = _sonder(run, ref, args.variante, racine)
-    if code == int(CodeSortie.SUCCES) and charger_config_modele(source.slug).multimodal:
-        return _sonder_vision(run, source.slug)
+        code = int(CodeSortie.SUCCES)
+    else:
+        code = _sonder(run, ref, args.variante, racine)
+        if code == int(CodeSortie.SUCCES) and charger_config_modele(source.slug).multimodal:
+            code = _sonder_vision(run, source.slug)
+    if code == int(CodeSortie.SUCCES) and args.purger_intermediaires:
+        liberes = purge.purger_apres_export(run)
+        print(f"purge : intermédiaires supprimés, {_go(liberes)} libérés (Q4_K_M gardé)")
     return code
+
+
+def _go(octets: int) -> str:
+    return f"{octets / 1024**3:.2f} Gio"
+
+
+def _purger(args: argparse.Namespace, racine: Path) -> int:
+    if args.tous_notes == (args.depuis is not None):
+        print("slmsp : export purger : exactement un de --depuis ou --tous-notes")
+        return int(CodeSortie.USAGE)
+    suffixe = " (dry-run)" if args.dry_run else ""
+    try:
+        if args.depuis is not None:
+            liberes = purge.purger_depuis(
+                args.depuis,
+                racine=racine,
+                forcer_non_note=args.forcer_non_note,
+                dry_run=args.dry_run,
+            )
+            print(f"purge{suffixe} : {args.depuis} : {_go(liberes)} libérés")
+            return int(CodeSortie.SUCCES)
+        total = 0
+        for export_id, octets in purge.exports_a_purger(racine):
+            if not args.dry_run:
+                purge.purger_depuis(export_id, racine=racine)
+            total += octets
+            print(f"purge{suffixe} : {export_id} : {_go(octets)}")
+    except purge.PurgeRefusee as exc:
+        print(f"slmsp : {exc}")
+        return int(CodeSortie.ERREUR)
+    print(f"purge{suffixe} : total {_go(total)} libérés")
+    return int(CodeSortie.SUCCES)
 
 
 def png_uni(
