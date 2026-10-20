@@ -67,6 +67,7 @@ from slmsp.fournisseurs.client import (
 from slmsp.fournisseurs.lecture import extraire_json
 
 __all__ = [
+    "source_session",
     "TACHES_JUGEES",
     "TYPE_RUN",
     "Candidat",
@@ -648,8 +649,9 @@ class Candidat:
     texte: str
 
 
-def _source(lecteur: Any, brut: Any) -> str:
-    """Source par Tâche : CR, la transcription seule ; LC, le texte ; CT, les amorces."""
+def source_session(lecteur: Any, brut: Any) -> str:
+    """Source par Tâche : CR, la transcription seule ; LC, le texte ; CT, les amorces
+    (`LecteurGeneration`, `SessionBrute` ; réutilisée par la génération vérifiée, O6a)."""
     if brut.tache == "CR":
         contenu = lecteur.message(brut.appel_ids[0]).get("content")
         return contenu if isinstance(contenu, str) else ""
@@ -677,7 +679,7 @@ def candidats_depuis_generation(
             continue
         try:
             texte = lecteur.reponse_finale(brut)
-            source = _source(lecteur, brut)
+            source = source_session(lecteur, brut)
         except (SlmspError, KeyError):
             ecartees += 1
             continue
