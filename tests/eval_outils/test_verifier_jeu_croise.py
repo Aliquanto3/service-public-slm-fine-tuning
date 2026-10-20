@@ -492,7 +492,8 @@ def test_verdict_d_une_ancienne_consigne_non_repris(depot: Path) -> None:
     assert appels == ["deepseek", "glm"]
 
 
-def test_rejet_conteste_reverifie_une_fois(depot: Path) -> None:
+def test_contestation_sans_effet_rejet_maintenu(depot: Path) -> None:
+    """Revue O4c : plus de voie d'appel ; seul un item corrigé est revérifié."""
     ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
     reponses: dict[tuple[str, str], str | Exception] = {
         ("deepseek", ITEMS[0]["id"]): verdict(ambigu=True)
@@ -517,9 +518,46 @@ def test_rejet_conteste_reverifie_une_fois(depot: Path) -> None:
     )
     appels.clear()
     assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
-    assert set(appels) == {ITEMS[0]["id"]}  # le rejet contesté seul, par les deux juges
-    courant = vjc.verdicts_courants(depot / "eval/construction/dev1/verdicts-croises.jsonl")
-    assert courant[ITEMS[0]["id"]]["apres_contestation"] is True
-    appels.clear()
+    assert appels == []  # la contestation ne relance rien
+    corrige = [{**ITEMS[0], "version_item": 2}, ITEMS[1]]
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", corrige)
+    reponses.clear()
     assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
-    assert appels == []  # une seule revérification
+    assert appels == [ITEMS[0]["id"]] * 2  # l'item corrigé, par les deux juges
+    courant = vjc.verdicts_courants(depot / "eval/construction/dev1/verdicts-croises.jsonl")
+    assert courant[ITEMS[0]["id"]]["decision"] == "retenu"
+
+
+def test_tout_verdict_d_une_autre_consigne_est_refait(depot: Path) -> None:
+    """Revue O4c : un retenu ou un rejeté d'une consigne antérieure n'est pas repris."""
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    anciens = [
+        {
+            "item_id": it["id"],
+            "item_sha256": vjc.empreinte_item(it),
+            "tache": "Q",
+            "juges": {"deepseek": json.loads(verdict()), "glm": json.loads(verdict())},
+            "decision": decision,
+            "motifs": [],
+            "version_prompt": vjc.VERSION_PROMPT - 1,
+        }
+        for it, decision in zip(ITEMS[:2], ("retenu", "rejete"), strict=True)
+    ]
+    ecrire(depot / "eval/construction/dev1/verdicts-croises.jsonl", anciens)
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(identifiant_du(prompt))
+        return verdict()
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert sorted(appels) == sorted([ITEMS[0]["id"], ITEMS[1]["id"]] * 2)
+    courants = vjc.verdicts_courants(depot / "eval/construction/dev1/verdicts-croises.jsonl")
+    assert {v["version_prompt"] for v in courants.values()} == {vjc.VERSION_PROMPT}
+
+
+def test_consigne_neutre_sans_incitation_a_retenir() -> None:
+    prompt = vjc.prompt_verification(ITEMS[0])
+    assert "points_cles_reference" in prompt and "fictif" in prompt
+    for incitation in ("ne rendent pas", "n'est pas un défaut", "parmi d'autres"):
+        assert incitation not in prompt

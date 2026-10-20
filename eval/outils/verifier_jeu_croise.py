@@ -20,8 +20,11 @@ Sous-commandes :
   `eval/construction/<version>/verdicts-croises.jsonl` (ajout seul) et le taux de rejet est
   écrit dans `rapport-verification-croisee.json`. Appels payants : lancés par l'orchestrateur ;
   les tests injectent un faux appelant. Story O4c : paramètres du juge (`reasoning`, schéma
-  strict), une relance corrective, verdicts valides repris pour un item `incomplet` inchangé,
-  rejets contestés (`contestations.jsonl`, justification consignée) revérifiés une fois.
+  strict), une relance corrective, verdicts valides repris pour un item `incomplet` inchangé
+  (même consigne). Un verdict d'une autre version de la consigne n'est jamais repris : tout
+  item est revérifié par les deux juges. Pas de voie d'appel : un rejet n'est levé que par
+  une correction de l'item (nouvelle empreinte) retenue par les deux juges. `construire_jeu.py
+  assembler` retire les rejetés et le gel `relu-llm` exige un « retenu » courant par item.
 
 Aucun contenu d'entraînement n'est produit : les juges ne reçoivent que des items d'évaluation.
 """
@@ -345,19 +348,20 @@ SCHEMA_VERDICT: dict[str, Any] = {
     "additionalProperties": False,
 }
 """Schéma strict de la réponse (`response_format` `json_schema`, story O4c)."""
-VERSION_PROMPT = 2
-"""Version de la consigne (2 : story O4c) ; un verdict acquis n'est repris qu'à version égale."""
+VERSION_PROMPT = 3
+"""Version de la consigne (3 : revue O4c, consigne neutre unique) ; un verdict n'est repris,
+compté au rapport, à l'assemblage et au gel qu'à version égale. Égale à
+`slmsp.evaluation.config.VERSION_CONSIGNE_CROISEE` (test)."""
 RELANCES_MAX = 1
 """Relance corrective après une sortie sans verdict valide (comme C7 pour le juge tiers)."""
-NOM_CONTESTATIONS = "contestations.jsonl"
-"""Rejets jugés infondés (`item_id`, `item_sha256`, `justification`) : revérifiés une fois."""
 
 
 def prompt_verification(item: Mapping[str, Any]) -> str:
     """Consigne de contre-vérification d'un item d'évaluation (aucun exemple de réponse).
 
-    Story O4c : la consigne précise où se trouvent la grille et la source selon la Tâche, et
-    ce qu'est une ambiguïté (une Tâche ouverte admet par nature plusieurs formulations)."""
+    Consigne neutre, la même pour tous les items (revue O4c) : seules des précisions
+    factuelles sur le format (où se trouvent la grille et la source), rien qui oriente le
+    verdict."""
     corps = json.dumps(item, ensure_ascii=False, indent=2, sort_keys=True)
     return (
         "Tu contre-vérifies un item d'un jeu d'évaluation. Lis l'item ci-dessous (entrée, "
@@ -366,21 +370,14 @@ def prompt_verification(item: Mapping[str, Any]) -> str:
         '"ambigu" (booléen : plusieurs réponses justes non prévues par la référence sont '
         'possibles), "fait_absent_de_la_source" (booléen : un fait de la référence ne figure '
         'pas dans la source fournie), "remarque" (texte court).\n\n'
-        "Précisions :\n"
-        "- La grille de l'item est portée par ses clés de notation (selon la Tâche : "
+        "Précisions sur le format :\n"
+        "- La grille de l'item est portée par ses clés de notation, selon la Tâche : "
         "elements_cles, criteres, points_cles_reference, informations_a_conserver, "
         "termes_juridiques_a_conserver, elements_obligatoires, valeurs_interdites, "
-        "participants_reference, decisions_reference, actions_reference, fautes) ; une grille "
-        "commune s'y ajoute. L'absence d'une clé nommée « grille » n'est pas un défaut.\n"
+        "participants_reference, decisions_reference, actions_reference, fautes.\n"
         "- La source est la provenance (extraits cités) et, quand l'item fournit le texte à "
         "traiter (document, notes, texte, éléments connus), ce texte lui-même ; un item "
-        "« fictif » a pour source son entrée.\n"
-        "- Pour une Tâche de rédaction (résumé, compte rendu, courrier, langage clair, "
-        "consigne de mise en forme), la référence est une réponse acceptable parmi d'autres : "
-        "d'autres formulations, un autre ordre ou une autre présentation du même contenu ne "
-        "rendent pas l'item ambigu. « ambigu » signifie qu'une réponse juste pourrait "
-        "contredire la référence ou la grille, ou que l'entrée admet plusieurs lectures "
-        "menant à des contenus différents.\n\nITEM :\n" + corps
+        "« fictif » a pour source son entrée.\n\nITEM :\n" + corps
     )
 
 
@@ -536,13 +533,6 @@ def parametres_appel(config: Any) -> dict[str, Any]:
     return parametres
 
 
-def lire_contestations(chemin: Path) -> dict[str, str]:
-    """`item_id -> item_sha256` des rejets contestés (dernière ligne par item)."""
-    if not chemin.is_file():
-        return {}
-    return {str(x["item_id"]): str(x.get("item_sha256", "")) for x in lire_jsonl(chemin)}
-
-
 def ouvrir_appelant(juges: Sequence[str], racine: Path) -> Appelant:
     """Appelant réel : clients OpenRouter des `juges` (`juges.toml`), usage de budget dérivé.
 
@@ -614,35 +604,26 @@ def cmd_verifier(
     deja = verdicts_courants(chemin)
 
     def _a_jour(item: Mapping[str, Any], ligne: Mapping[str, Any] | None) -> bool:
-        return ligne is not None and ligne.get("item_sha256") == empreinte_item(item)
-
-    contestes = lire_contestations(construction / NOM_CONTESTATIONS)
+        """Verdict sur l'empreinte courante de l'item et avec la consigne courante."""
+        return (
+            ligne is not None
+            and ligne.get("item_sha256") == empreinte_item(item)
+            and ligne.get("version_prompt") == VERSION_PROMPT
+        )
 
     def _a_refaire(item: Mapping[str, Any]) -> bool:
         ligne = deja.get(str(item.get("id")))
-        if ligne is None or not _a_jour(item, ligne) or ligne.get("decision") == "incomplet":
-            return True
-        # Rejet contesté (justification consignée) : une revérification, une seule.
-        return (
-            contestes.get(str(item.get("id"))) == empreinte_item(item)
-            and ligne.get("decision") == "rejete"
-            and not ligne.get("apres_contestation")
-        )
+        return ligne is None or not _a_jour(item, ligne) or ligne.get("decision") == "incomplet"
 
     a_faire = [i for i in items if _a_refaire(i)]
     acquis = {
         str(i.get("id")): deja[str(i.get("id"))].get("juges", {})
         for i in a_faire
         if _a_jour(i, deja.get(str(i.get("id"))))
-        and deja[str(i.get("id"))].get("decision") == "incomplet"
-        and deja[str(i.get("id"))].get("version_prompt") == VERSION_PROMPT
     }
     if appeler is None:
         appeler = ouvrir_appelant(juges, racine)
     lignes = verifier_items(a_faire, juges, appeler, acquis)
-    for ligne in lignes:
-        if contestes.get(str(ligne["item_id"])) == ligne["item_sha256"]:
-            ligne["apres_contestation"] = True
     construction.mkdir(parents=True, exist_ok=True)
     with chemin.open("a", encoding="utf-8", newline="\n") as sortie:
         for ligne in lignes:
