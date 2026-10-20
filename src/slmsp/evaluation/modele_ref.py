@@ -47,6 +47,10 @@ TYPE_RUN_EXPORT: Final = "export"
 TYPE_RUN_EXPORT_LORA: Final = "export-lora"
 NOM_LORA: Final = "adaptateur-lora.gguf"
 ECHELLE_LORA_DEFAUT: Final = 1.0
+ECHELLE_LORA_MAX: Final = 4.0
+"""Borne haute de l'échelle LoRA (au-delà, l'adaptateur n'est plus un réglage fin)."""
+DECIMALES_ECHELLE_LORA: Final = 4
+"""Avec la borne, `:g` rend l'échelle sans arrondi ni exposant (motif de `ModeleRef`)."""
 NOM_TEMPLATE: Final = "chat_template.jinja"
 
 _MOTIF_REF: Final = re.compile(get_args(ModeleRef)[1].pattern)
@@ -163,8 +167,16 @@ def composer_lora(ref: str, echelle: float | None) -> str:
         echelle = float(deja) if arobase else ECHELLE_LORA_DEFAUT
     elif arobase and float(deja) != float(echelle):
         raise ValueError(f"échelle LoRA contradictoire : {ref!r} et --echelle-lora {echelle:g}")
-    if not math.isfinite(echelle) or echelle <= 0:
-        raise ValueError(f"échelle LoRA invalide : {echelle!r} (réel > 0)")
+    if not math.isfinite(echelle) or not 0 < echelle <= ECHELLE_LORA_MAX:
+        raise ValueError(
+            f"échelle LoRA invalide : {echelle!r} (0 < échelle <= {ECHELLE_LORA_MAX:g})"
+        )
+    if round(echelle, DECIMALES_ECHELLE_LORA) != echelle:
+        # `:g` arrondirait en silence : la référence et `--lora-scaled` diffèreraient de la
+        # valeur demandée.
+        raise ValueError(
+            f"échelle LoRA invalide : {echelle!r} ({DECIMALES_ECHELLE_LORA} décimales au plus)"
+        )
     return f"{identifiant}@{float(echelle):g}"
 
 

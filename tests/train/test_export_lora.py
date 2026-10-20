@@ -143,6 +143,7 @@ def test_export_lora_nominal(projet) -> None:
         ({"peft_type": "ADALORA"}, "non convertible"),
         ({"init_lora_weights": "pissa"}, "PiSSA"),
         ({"modules_to_save": ["lm_head"]}, "embeddings"),
+        ({"alpha_pattern": {"q_proj": 64}}, "alpha_pattern"),
     ],
 )
 def test_adaptateur_non_convertible_refuse_avant_tout_run(
@@ -155,6 +156,28 @@ def test_adaptateur_non_convertible_refuse_avant_tout_run(
         exporter_lora(projet, train_id, convertisseur)
     assert convertisseur.appels == []
     assert not (projet.racine / "runs" / "export-lora").exists()
+
+
+def test_rank_pattern_accepte(projet) -> None:
+    """llama.cpp lit le rang de chaque tenseur : un rank_pattern reste fidèle."""
+    gguf_officiel(projet)
+    train_id = run_train(projet)
+    ecrire_config(projet, train_id, rank_pattern={"q_proj": 8}, alpha_pattern={})
+    assert exporter_lora(projet, train_id, Convertisseur()).statut_courant() == "complet"
+
+
+def test_gabarit_de_la_base_compare_a_l_entrainement(projet) -> None:
+    chemin = gguf_officiel(projet)
+    run = exporter_lora(projet, run_train(projet), Convertisseur())
+    export = json.loads((run.dossier / "export.json").read_text(encoding="utf-8"))
+    assert any("gabarit servi" in a for a in export["controles"]["alertes"])
+    assert export["controles"]["metadonnees"]["chat_template_sha256_entrainement"] == SHA_TEMPLATE
+    # Même gabarit dans le GGUF de la base : aucune alerte.
+    ecrire_gguf(chemin, {"general.architecture": "granite", "tokenizer.chat_template": TEMPLATE})
+    run = exporter_lora(projet, run_train(projet), Convertisseur())
+    export = json.loads((run.dossier / "export.json").read_text(encoding="utf-8"))
+    assert export["controles"]["alertes"] == []
+    assert export["controles"]["metadonnees"]["chat_template_sha256_servi"] == SHA_TEMPLATE
 
 
 def test_architecture_differente_de_la_base_bloquante(projet) -> None:
@@ -241,7 +264,7 @@ def test_cli_export_lora_puis_sonde(projet, cli, monkeypatch, capsys, valide, co
     assert [(a[1], a[2], a[3]) for a in appels] == [("adaptateur-lora.gguf", SLUG, "cpu")]
     assert f"lora:{dossier.name}" in capsys.readouterr().out
     bilan = json.loads((dossier / "sonde-lora.json").read_text(encoding="utf-8"))
-    assert bilan["valide"] is valide and bilan["variante"] == "cpu"
+    assert bilan["valide"] is valide and bilan["variante"] == "cpu" and bilan["lancee"] is True
     statut = ouvrir_run(dossier.name, racine=projet.racine).statut_courant()
     assert statut == ("complet" if valide else "degrade")
     if not valide:
@@ -253,6 +276,22 @@ def test_cli_export_lora_sans_sonde(projet, cli, monkeypatch) -> None:
     monkeypatch.setattr(cli_export, "sonder_lora", lambda *a, **k: pytest.fail("sonde lancée"))
     commande = ["export", "lora", "--depuis", run_train(projet), "--sans-sonde"]
     assert main([*commande, "--racine", str(projet.racine)]) == CodeSortie.SUCCES
+    (dossier,) = (projet.racine / "runs" / "export-lora").iterdir()
+    bilan = json.loads((dossier / "sonde-lora.json").read_text(encoding="utf-8"))
+    assert bilan["lancee"] is False and bilan["valide"] is None
+
+
+def test_cli_export_lora_sans_base_consigne_la_sonde_non_lancee(
+    projet, cli, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(cli_export, "sonder_lora", lambda *a, **k: pytest.fail("sonde lancée"))
+    monkeypatch.setattr(cli_export, "gguf_officiel", lambda _slug: None)
+    commande = ["export", "lora", "--depuis", run_train(projet)]
+    assert main([*commande, "--racine", str(projet.racine)]) == CodeSortie.SUCCES
+    (dossier,) = (projet.racine / "runs" / "export-lora").iterdir()
+    bilan = json.loads((dossier / "sonde-lora.json").read_text(encoding="utf-8"))
+    assert bilan["lancee"] is False and "absent" in bilan["motif"]
+    assert "compatibilité non vérifiée" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

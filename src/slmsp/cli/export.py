@@ -32,7 +32,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import json
 import struct
+import sys
 import zlib
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
@@ -299,6 +301,8 @@ def controler_lora(slug: str) -> Any:
                         f"architecture du LoRA ({lora.get(CLE_ARCHITECTURE)!r}) différente de "
                         f"celle de la base q4_k_m ({architecture!r})"
                     )
+            attendu = run.manifeste.chat_template_sha256
+            alertes += _comparer_template(slug, base, attendu, comparaison)
         return {
             "bloquants": bloquants,
             "alertes": alertes,
@@ -306,6 +310,37 @@ def controler_lora(slug: str) -> Any:
         }
 
     return controler
+
+
+def _comparer_template(
+    slug: str, base: Path, attendu: str | None, comparaison: dict[str, Any]
+) -> list[str]:
+    """Le LoRA est servi avec le gabarit de la base (`chat_template.jinja` imposé, sinon celui
+    du GGUF q4_k_m) : alerte s'il diffère du gabarit du tokenizer d'entraînement."""
+    try:
+        if charger_config_modele(slug).chat_template_force:
+            texte = (dossier_modeles() / slug / "chat_template.jinja").read_text(encoding="utf-8")
+            servi: str | None = hashlib.sha256(texte.encode("utf-8")).hexdigest()
+        else:
+            servi = sha_template(base)
+    except (GgufInvalide, OSError) as exc:
+        return [f"gabarit servi de la base illisible ({exc}) : non comparé à l'entraînement"]
+    comparaison["chat_template_sha256_servi"] = servi
+    comparaison["chat_template_sha256_entrainement"] = attendu
+    if attendu is None or servi != attendu:
+        return [
+            f"gabarit servi de la base ({servi}) différent de celui du tokenizer "
+            f"d'entraînement ({attendu}) : scores à lire avec ce biais"
+        ]
+    return []
+
+
+def _alertes_export(run: Run) -> list[str]:
+    try:
+        export = json.loads((run.dossier / train_export.NOM_EXPORT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(a) for a in export.get("controles", {}).get("alertes", [])]
 
 
 def sonder_lora(
@@ -369,14 +404,19 @@ def _exporter_lora(args: argparse.Namespace, racine: Path) -> int:
         return int(CodeSortie.ERREUR)
     ref = f"lora:{run.run_id}"
     print(f"{ref} : {train_export.NOM_LORA} ; échelle au choix : eval run --echelle-lora")
-    if args.sans_sonde:
-        return int(CodeSortie.SUCCES)
+    for alerte in _alertes_export(run):
+        print(f"slmsp : alerte : {alerte}", file=sys.stderr)
     base = gguf_officiel(source.slug)
-    if base is None:
-        print(f"slmsp : GGUF q4_k_m de {source.slug} absent : sonde de chargement non lancée")
+    if args.sans_sonde or base is None:
+        motif = "--sans-sonde" if args.sans_sonde else f"GGUF q4_k_m de {source.slug} absent"
+        # Consigné dans le run : un export sans sonde se distingue d'un export sondé valide.
+        sans = {"lancee": False, "valide": None, "motif": motif, "variante": args.variante}
+        run.ecrire(NOM_SONDE_LORA, json_canonique(sans) + b"\n")
+        print(f"slmsp : sonde de chargement non lancée ({motif}) : voir {NOM_SONDE_LORA}")
         return int(CodeSortie.SUCCES)
     bilan = sonder_lora(base, run.dossier / train_export.NOM_LORA, source.slug, args.variante)
-    run.ecrire(NOM_SONDE_LORA, json_canonique({**bilan, "variante": args.variante}) + b"\n")
+    bilan = {"lancee": True, **bilan, "variante": args.variante}
+    run.ecrire(NOM_SONDE_LORA, json_canonique(bilan) + b"\n")
     etat = "valide" if bilan["valide"] else f"non valide ({bilan['motif']})"
     print(f"sonde de chargement {ref} : {etat}")
     if not bilan["valide"]:

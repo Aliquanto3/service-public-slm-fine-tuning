@@ -690,6 +690,13 @@ def controler_lora_convertible(
             f"{dossier} : adaptateur rsLoRA non convertible fidèlement (échelle alpha/sqrt(r), "
             "llama.cpp applique alpha/r) ; utiliser `slmsp export --depuis` (fusion)"
         )
+    # Le convertisseur n'écrit que `lora_alpha` (global) et llama.cpp applique alpha / rang du
+    # tenseur : un `rank_pattern` reste fidèle, un `alpha_pattern` non (PEFT : alpha_m / r_m).
+    if config.get("alpha_pattern"):
+        raise ConfigurationInvalide(
+            f"{dossier} : alpha_pattern {config.get('alpha_pattern')!r} non porté par le LoRA "
+            "GGUF (alpha global seulement) ; utiliser `slmsp export --depuis` (fusion)"
+        )
     return {**details, "lora_alpha": config.get("lora_alpha")}
 
 

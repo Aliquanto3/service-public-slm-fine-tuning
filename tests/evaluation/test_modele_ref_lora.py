@@ -72,10 +72,14 @@ def test_composer_lora(ref: str, echelle: float | None, attendu: str) -> None:
         (f"lora:{ID_FACTICE}@0.5", 0.7, "contradictoire"),
         (f"lora:{ID_FACTICE}", 0.0, "invalide"),
         (f"lora:{ID_FACTICE}", float("nan"), "invalide"),
+        (f"lora:{ID_FACTICE}", 4.5, "<= 4"),
+        (f"lora:{ID_FACTICE}", 1e-05, "décimales"),
+        (f"lora:{ID_FACTICE}", 0.12345, "décimales"),
+        (f"lora:{ID_FACTICE}@1e-05", None, "décimales"),
         (f"base:{SLUG}", 0.5, "réservé"),
     ],
 )
-def test_composer_lora_refuse(ref: str, echelle: float, motif: str) -> None:
+def test_composer_lora_refuse(ref: str, echelle: float | None, motif: str) -> None:
     with pytest.raises(ValueError, match=motif):
         composer_lora(ref, echelle)
 
@@ -249,3 +253,23 @@ def test_cli_eval_run_echelle_lora(
     assert main([*commande, "--modele", f"lora:{run_id}", "--echelle-lora", "0"]) == (
         CodeSortie.USAGE
     )
+
+
+def test_measure_compte_le_lora_parmi_les_composants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from slmsp.core.schemas.config_llamacpp import ConfigLlamacpp
+
+    monkeypatch.setenv("SLMSP_VENDOR_DIR", str(tmp_path))
+    (tmp_path / "llama.cpp" / "b1" / "bin-cpu").mkdir(parents=True)
+    asset = {"nom": "a.zip", "sha256": "0" * 64}
+    cfg = ConfigLlamacpp.model_validate(
+        {"tag": "b1", "assets": {"cpu": asset, "cuda": asset, "cudart": asset}}
+    )
+    lora = Lora(tmp_path / "adaptateur-lora.gguf", 0.5)
+    serveur = SimpleNamespace(
+        role="generation", gguf=tmp_path / "base.gguf", lora=lora, config_llamacpp=cfg
+    )
+    assert cli_measure._composants([serveur], tmp_path, None)["lora"] == lora.gguf
