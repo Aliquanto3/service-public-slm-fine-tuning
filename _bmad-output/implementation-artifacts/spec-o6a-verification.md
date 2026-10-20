@@ -39,3 +39,14 @@ Implémentation du 2026-10-20 (branche `story/o6a-verification`), aucun appel r�
 **Calibrage gratuit (cibles v14, `20261019-225253-generate-9ba4`, contrôles seuls, lecture seule, sans run).** CR 0/77 écartée, CT 0/35, LC 61/80 (76 %). Codes bloquants LC : `lc_gain_lisibilite` 47 (32 sessions refusées par ce seul code), `lc_modalite_perdue` 17, `valeur_absente` 13, `url_inventee` 2. Non bloquants : `nom_absent` CR 22, CT 12 (surtout noms d'institutions : « Direction Départementale… », « Préfet », « Maire ») ; `lc_modalite_reduite` 29. Faux positifs corrigés pendant le calibrage : blocs CT en gras (`**[Références]**`, `**Madame,**`, `**Lyon, le [date]**`) qui faisaient refuser 35/35 CT. **À confirmer par Anaël** : garder `lc_gain_lisibilite` bloquant (il écarte 59 % des LC v14, conforme au critère du test LC mais coûteux en volume) ou le passer non bloquant ; relire les refus `lc_modalite_perdue` (permission et obligation surtout) avant le run payant.
 
 **Reports.** Régénération (O6b). Échantillon `echantillon.md` et `calibrage.md` produits par la commande réelle seulement (le calibrage ci-dessus a été fait hors run, en lecture seule).
+
+## Revue
+
+Détail : `revue-o6a.md`.
+- high, corrigé : `--completer-depuis` recopiait des CR, LC, CT non vérifiées (refus avant tout run).
+- high, corrigé : délais OpenRouter du juge (900 s de lecture) transmis au client.
+- high, corrigé : jugements en parallèle (`appels_paralleles = 8`), écriture ordonnée, budget sûr entre threads.
+- medium, corrigé : bloc signature CT « Signature [nom] ».
+- medium, rejeté : pire cas × `INTERRUPTIONS_MAX` (borne par invocation, réestimée à la reprise).
+- low, corrigés : titre de section CR, clôture du run garantie, `essais_max` limité à 1 avant O6b.
+- low, rejetés : `lc_titre` (0 cas au calibrage), double appel de même clé en parallèle (marginal).

@@ -77,7 +77,7 @@ from slmsp.core.schemas.session_donnees import (
     SessionPlanifiee,
 )
 from slmsp.core.texte import normaliser
-from slmsp.data.juge_donnees import PlafondEstimeDepasse
+from slmsp.data.juge_donnees import JugementAnnule, PlafondEstimeDepasse
 from slmsp.data.seed import _url_canonique
 from slmsp.data.sessions import (
     NOM_AMORCES_DERIVEES,
@@ -721,6 +721,17 @@ def lancer_generation(
             if completer_depuis is None
             else _reprises(completer_depuis, seed_run_id, taches or (), racine)
         )
+        if verificateur is not None and reprises is not None:
+            # Revue O6a : une session CR, LC, CT recopiée du run source n'est jamais vérifiée.
+            non_verifiees = sorted(
+                {s.tache for s in reprises.sessions if s.tache in verificateur.taches}
+            )
+            if non_verifiees:
+                raise ManifesteInvalide(
+                    f"génération vérifiée : sessions {', '.join(non_verifiees)} du run "
+                    f"{completer_depuis} reprises sans vérification ; ajouter ces Tâches à "
+                    "--taches"
+                )
         amorces = _amorces(seed, racine)
         plan, comptes_plan = planifier(
             amorces,
@@ -879,6 +890,47 @@ def _executer_plan(
     statut, motif = "complet", None
     incidents = 0
     non_jugees = 0
+
+    def ecrire(session: SessionPlanifiee, resultat: SessionBrute | AbandonSession | None) -> None:
+        nonlocal non_jugees
+        ligne = taches[session.tache]
+        if resultat is None:
+            non_jugees += 1
+            consigner(
+                f"[{session.rang + 1}/{len(plan)}] {session.session_id} : "
+                "juge non conclusif, à reprendre"
+            )
+            return
+        if isinstance(resultat, SessionBrute):
+            run.ajouter_jsonl(NOM_BRUT, resultat.model_dump(mode="json"))
+            ligne["completes"] += 1
+            etat = "ok"
+        else:
+            assert isinstance(resultat, AbandonSession)
+            run.ajouter_jsonl(NOM_ABANDONS, resultat.model_dump(mode="json"))
+            ligne["abandons"][resultat.motif] = ligne["abandons"].get(resultat.motif, 0) + 1
+            etat = f"abandon ({resultat.motif})"
+        consigner(f"[{session.rang + 1}/{len(plan)}] {session.session_id} : {etat}")
+
+    def ecrire_verifiees(*, attendre: bool) -> None:
+        """Résultats prêts du vérificateur, dans l'ordre du plan ; lève la première erreur
+        d'un jugement (session non écrite, rejouée à la reprise) après avoir arrêté la file."""
+        assert verificateur is not None
+        for session, resultat, erreur in verificateur.resultats(attendre=attendre):
+            if erreur is not None:
+                verificateur.arreter()
+                raise erreur
+            ecrire(session, resultat)
+
+    def vider_apres_erreur() -> None:
+        """Après une erreur : plus de jugement lancé ; ceux déjà faits (payés) sont écrits."""
+        if verificateur is None:
+            return
+        verificateur.arreter()
+        for session, resultat, erreur in verificateur.resultats(attendre=True):
+            if erreur is None:
+                ecrire(session, resultat)
+
     try:
         for session in plan:
             if session.session_id in deja:
@@ -904,40 +956,37 @@ def _executer_plan(
                 continue
             finally:
                 _cumuler(ligne, compteur)
-            if (
-                verificateur is not None
-                and isinstance(resultat, SessionBrute)
-                and resultat.tache in verificateur.taches
-            ):
-                verifie = verificateur.verifier(resultat)
-                if verifie is None:
-                    non_jugees += 1
-                    consigner(
-                        f"[{session.rang + 1}/{len(plan)}] {session.session_id} : "
-                        "juge non conclusif, à reprendre"
-                    )
-                    continue
-                resultat = verifie
-            if isinstance(resultat, SessionBrute):
-                run.ajouter_jsonl(NOM_BRUT, resultat.model_dump(mode="json"))
-                ligne["completes"] += 1
-                etat = "ok"
+            if verificateur is None:
+                ecrire(session, resultat)
+                continue
+            # Jugements en parallèle (`[juge_donnees] appels_paralleles`) ; toutes les sessions
+            # passent par la file du vérificateur pour être écrites dans l'ordre du plan.
+            if isinstance(resultat, SessionBrute) and resultat.tache in verificateur.taches:
+                verificateur.soumettre(resultat, session)
             else:
-                assert isinstance(resultat, AbandonSession)
-                run.ajouter_jsonl(NOM_ABANDONS, resultat.model_dump(mode="json"))
-                ligne["abandons"][resultat.motif] = ligne["abandons"].get(resultat.motif, 0) + 1
-                etat = f"abandon ({resultat.motif})"
-            consigner(f"[{session.rang + 1}/{len(plan)}] {session.session_id} : {etat}")
+                verificateur.transmettre(resultat, session)
+            ecrire_verifiees(attendre=False)
+        if verificateur is not None:
+            ecrire_verifiees(attendre=True)
     except BudgetEpuise as exc:
         statut, motif = "partiel-budget", str(exc)
+        vider_apres_erreur()
     except PrealableNonSatisfait as exc:
         statut, motif = "partiel-erreur", f"conditions Mistral à revérifier : {exc}"
-    except (ErreurApiMistral, ModeleMistralRefuse, ErreurApiFournisseur) as exc:
+        vider_apres_erreur()
+    except (ErreurApiMistral, ModeleMistralRefuse, ErreurApiFournisseur, JugementAnnule) as exc:
         statut, motif = "partiel-erreur", f"{type(exc).__name__} : {exc}"
+        vider_apres_erreur()
     except KeyboardInterrupt:
+        if verificateur is not None:
+            verificateur.arreter()
+            verificateur.fermer(attendre=False)
         _clore(run, "interrompu", "interruption clavier", taches, comptes_plan)
         raise
     except BaseException as exc:
+        if verificateur is not None:
+            verificateur.arreter()
+            verificateur.fermer(attendre=False)
         _clore(run, "partiel-erreur", f"{type(exc).__name__} : {exc}", taches, comptes_plan)
         raise
     else:
@@ -948,6 +997,11 @@ def _executer_plan(
             statut = "partiel-erreur"
             motif = f"{non_jugees} session(s) non jugée(s) par le juge de données, à reprendre"
     if verificateur is not None:
-        verificateur.clore(statut, sum(t["cout_eur"] for t in taches.values()))
+        verificateur.fermer()
+        try:
+            verificateur.clore(statut, sum(t["cout_eur"] for t in taches.values()))
+        except Exception as exc:  # revue O6a : le run est toujours clos
+            _clore(run, "partiel-erreur", f"rapport de vérification : {exc}", taches, comptes_plan)
+            raise
     bilan = _clore(run, statut, motif, taches, comptes_plan)
     return ResultatGeneration(run=run, statut=statut, bilan=bilan)

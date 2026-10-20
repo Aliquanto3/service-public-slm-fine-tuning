@@ -249,6 +249,14 @@ class JugeDonneesConfig(ModeleConfig):
     sortie_estimee: Annotated[StrictInt, Field(ge=1)] = 1500
     marge_raisonnement: Annotated[StrictInt, Field(ge=0)] = 8000
     usage_budget: Texte = "juge-donnees-openrouter"
+    delai_lecture: float = Field(default=900.0, gt=0, allow_inf_nan=False)
+    """Délai de lecture HTTP (s) : DeepSeek V4 Pro raisonne ~2,8 min par appel (calibrage O1)."""
+    delai_appel: float = Field(default=900.0, gt=0, allow_inf_nan=False)
+    """Délai total d'une tentative (s)."""
+    duree_totale_max_appel: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
+    """Durée maximale d'un appel, réessais compris (s) ; au moins `delai_appel`."""
+    appels_paralleles: Annotated[StrictInt, Field(ge=1, le=32)] = 8
+    """Jugements menés en parallèle (threads) ; verdicts écrits dans l'ordre des candidats."""
     seuils: dict[str, dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]]] = Field(
         default_factory=_seuils_defaut
     )
@@ -280,6 +288,12 @@ class JugeDonneesConfig(ModeleConfig):
             if not any(seuil > 0 for seuil in seuils.values()):
                 raise ValueError(f"seuils {tache} tous nuls : la Tâche accepterait tout")
         return fusion
+
+    @model_validator(mode="after")
+    def _delais_coherents(self) -> JugeDonneesConfig:
+        if self.duree_totale_max_appel < self.delai_appel:
+            raise ValueError("duree_totale_max_appel inférieure à delai_appel")
+        return self
 
     @property
     def sortie_estimation(self) -> int:
@@ -434,7 +448,7 @@ def _ct_blocs_defaut() -> dict[str, str]:
         ),
         "signature": (
             r"^[#*_\s]*(?:\[[^\]\n]*(?:signat|nom|qualit|fonction|pr[ée]nom)[^\]\n]*\]"
-            r"|l[ea]\s+\S+|p\.?\s*o\.?\s|pour\s+l[ea]\b|sign[ée])"
+            r"|l[ea]\s+\S+|p\.?\s*o\.?\s|pour\s+l[ea]\b|sign(?:[ée]|ature\b))"
         ),
     }
 
@@ -453,7 +467,7 @@ class VerificationConfig(ModeleConfig):
     Règles d'outillage (expressions et listes), jamais un exemple de réponse (D1).
     """
 
-    essais_max: Annotated[StrictInt, Field(ge=1, le=3)] = 3
+    essais_max: Annotated[StrictInt, Field(ge=1, le=3)] = 1
     """Essais par session au total (O6b : régénérations ; O6a : un seul essai)."""
     gain_km_min: Annotated[float, Field(allow_inf_nan=False)] = 10.0
     """Gain de Kandel-Moles minimal d'une cible LC (copie de `gain_km_min` d'`evaluation.toml` :

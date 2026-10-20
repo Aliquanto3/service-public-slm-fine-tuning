@@ -146,3 +146,63 @@ def test_rejeu_gratuit_sous_plafond_mistral_nul(monde: Any) -> None:
     calibrage = lancer(monde, None, verificateur(), seed=seed, plafond_estime_mistral=0.0)
     assert calibrage.statut == "complet" and len(monde.faux.corps) == appels
     assert ouvrir_run(calibrage.run.run_id, racine=monde.racine).statut_courant() == "complet"
+
+
+# --- Revue O6a -----------------------------------------------------------------------------
+
+
+def test_essais_max_au_dela_de_un_refuse_avant_o6b() -> None:
+    with pytest.raises(ValueError, match="O6b"):
+        verificateur(essais_max=3)
+    assert VerificationConfig().essais_max == 1
+
+
+def test_completer_depuis_refuse_les_taches_verifiees_non_regenerees(monde: Any) -> None:
+    seed = monde.ecrire_seed(
+        [pub(monde, "LC", "texte", texte=SOURCE), pub(monde, "CO", "question", ligne=2)]
+    )
+    monde.faux.reponses = [{"texte": BONNE}, {"texte": "<co-factice>"}]
+    source = monde.lancer({"LC": 1, "CO": 1}, seed=seed)
+    assert source.statut == "complet"
+    with pytest.raises(ManifesteInvalide, match="LC"):
+        monde.lancer(
+            {"LC": 1, "CO": 1},
+            seed=seed,
+            taches=["CO"],
+            completer_depuis=source.run.run_id,
+            verificateur=verificateur(),
+        )
+
+
+def test_jugements_en_parallele_ecrits_dans_l_ordre_du_plan(
+    monde: Any, banc: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    seed = monde.ecrire_seed(
+        [pub(monde, "LC", "texte", ligne=i, texte=f"{SOURCE} <s{i}>") for i in range(1, 6)]
+    )
+    monde.faux.reponses = [{"texte": BONNE}] * 5
+    j = juge(banc, appels_paralleles=4)
+    appeler, actifs, pic = j.client.appeler, [0], [0]
+    verrou = threading.Lock()
+
+    def lent(*args: Any, **kwargs: Any) -> Any:
+        with verrou:
+            actifs[0] += 1
+            pic[0] = max(pic[0], actifs[0])
+        time.sleep(0.2)
+        try:
+            return appeler(*args, **kwargs)
+        finally:
+            with verrou:
+                actifs[0] -= 1
+
+    monkeypatch.setattr(j.client, "appeler", lent)
+    resultat = monde.lancer({"LC": 5}, seed=seed, verificateur=verificateur(j))
+    assert resultat.statut == "complet" and pic[0] > 1
+    plan = [s["session_id"] for s in resultat.run.lire_jsonl("plan.jsonl")]
+    assert [b["session_id"] for b in resultat.run.lire_jsonl("brut.jsonl")] == plan
+    assert [v["session_id"] for v in resultat.run.lire_jsonl("verdicts.jsonl")] == plan
+    assert len(banc.faux.corps()) == 5

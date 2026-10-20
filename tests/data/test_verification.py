@@ -237,3 +237,16 @@ def test_ct_blocs_en_gras_et_references_sans_deux_points() -> None:
         .replace("Madame, Monsieur,", "**Madame,**")
     )
     assert codes("CT", gras, AMORCES_CT) == {}
+
+
+# --- Revue O6a -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ligne", ["Signature [nom]", "Signature", "**Signature :** [nom]"])
+def test_ct_signature_en_toutes_lettres(ligne: str) -> None:
+    assert codes("CT", CT.replace("[Signature]", ligne), AMORCES_CT) == {}
+
+
+def test_cr_puce_actions_dans_points_abordes_sans_faux_desordre() -> None:
+    cible = CR.replace("- Budget <point-factice>\n", "- Budget <point-factice>\n* Actions <x>\n")
+    assert codes("CR", cible, TRANSCRIPTION) == {}

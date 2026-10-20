@@ -387,6 +387,18 @@ def _controles_noms(c: _Collecte, cible: str, source: str, config: VerificationC
         c.ajouter("nom_absent", "exactitude", message, absents)
 
 
+def _titre_section(texte: str, titre: str) -> re.Match[str] | None:
+    """Titre de section : de préférence une ligne qui ne porte que le titre (marques,
+    deux-points, parenthèse), pour qu'une puce « Actions de … » d'une autre section ne soit
+    pas prise pour lui (revue O6a) ; sinon la première ligne qui commence par le titre."""
+    for m in _re_section(titre).finditer(texte):
+        fin = texte.find("\n", m.end())
+        reste = texte[m.end() : len(texte) if fin < 0 else fin]
+        if re.fullmatch(r"[\s:*_#]*(?:\([^)\n]*\))?[\s:*_#]*", reste):
+            return m
+    return _re_section(titre).search(texte)
+
+
 def _controles_cr(
     c: _Collecte, cible: str, transcription: str, config: VerificationConfig, plafond: int | None
 ) -> None:
@@ -395,11 +407,11 @@ def _controles_cr(
         message = f"sections absentes : {', '.join(manquantes)}"
         c.ajouter("cr_sections_manquantes", "structure", message)
     else:
-        trouvees = [_re_section(s).search(cible) for s in SECTIONS_CR]
+        trouvees = [_titre_section(cible, s) for s in SECTIONS_CR]
         positions = [m.start() for m in trouvees if m is not None]
         if positions != sorted(positions):
             c.ajouter("cr_sections_desordre", "structure", "sections hors de l'ordre attendu")
-        debut = _re_section("Actions").search(cible)
+        debut = _titre_section(cible, "Actions")
         assert debut is not None
         suite = cible[debut.end() :]
         if re.search(r"[^\W\d_]{2,}", suite) is None:

@@ -844,20 +844,21 @@ def _verificateur(
     if not sans_juge:
         from slmsp.budget.registre import RegistreBudget
         from slmsp.core.var import dossier_var
-        from slmsp.data.juge_donnees import JugeDonnees, charger_grilles, indexer_cache
-        from slmsp.fournisseurs.client import (
-            OPENROUTER,
-            ClientCompatibleOpenAI,
-            fabriquer_http,
-            lire_cle,
+        from slmsp.data.juge_donnees import (
+            JugeDonnees,
+            charger_grilles,
+            config_openrouter,
+            indexer_cache,
         )
+        from slmsp.fournisseurs.client import ClientCompatibleOpenAI, fabriquer_http, lire_cle
         from slmsp.fournisseurs.journal import NOM_JOURNAL_JUGE_DONNEES, JournalAppels
 
+        fournisseur = config_openrouter(config.juge_donnees)
         client = ClientCompatibleOpenAI(
-            OPENROUTER,
+            fournisseur,
             RegistreBudget(),
-            fabriquer_http(OPENROUTER),
-            lire_cle(OPENROUTER),
+            fabriquer_http(fournisseur),
+            lire_cle(fournisseur),
             journal=JournalAppels(dossier_var() / NOM_JOURNAL_JUGE_DONNEES),
         )
         juge = JugeDonnees(
@@ -866,13 +867,16 @@ def _verificateur(
             charger_grilles(TACHES_VERIFIEES),
             indexer_cache(racine),
         )
-    return Verificateur(
-        config.verification,
-        plafonds_mots=config.generateur.plafonds_mots,
-        juge=juge,
-        essais_max=essais_max,
-        plafond_estime_openrouter=plafond_openrouter,
-    )
+    try:
+        return Verificateur(
+            config.verification,
+            plafonds_mots=config.generateur.plafonds_mots,
+            juge=juge,
+            essais_max=essais_max,
+            plafond_estime_openrouter=plafond_openrouter,
+        )
+    except ValueError as exc:
+        raise ConfigurationInvalide(f"--essais-max : {exc}") from None
 
 
 def _afficher_generation(resultat: Any) -> int:
@@ -974,16 +978,12 @@ def _juger(args: argparse.Namespace) -> int:
         candidats_depuis_generation,
         charger_grilles,
         config_du_run,
+        config_openrouter,
         indexer_cache,
         lancer_jugement,
     )
     from slmsp.data.validate import LecteurGeneration, ouvrir_generation
-    from slmsp.fournisseurs.client import (
-        OPENROUTER,
-        ClientCompatibleOpenAI,
-        fabriquer_http,
-        lire_cle,
-    )
+    from slmsp.fournisseurs.client import ClientCompatibleOpenAI, fabriquer_http, lire_cle
     from slmsp.fournisseurs.journal import NOM_JOURNAL_JUGE_DONNEES, JournalAppels
 
     racine = _racine(args)
@@ -999,11 +999,12 @@ def _juger(args: argparse.Namespace) -> int:
     candidats, ecartees = candidats_depuis_generation(lecteur, taches)
     if ecartees:
         print(f"{ecartees} session(s) écartée(s) : source ou réponse introuvable")
+    fournisseur = config_openrouter(config)
     client = ClientCompatibleOpenAI(
-        OPENROUTER,
+        fournisseur,
         RegistreBudget(),
-        fabriquer_http(OPENROUTER),
-        lire_cle(OPENROUTER),
+        fabriquer_http(fournisseur),
+        lire_cle(fournisseur),
         journal=JournalAppels(dossier_var() / NOM_JOURNAL_JUGE_DONNEES),
     )
     juge = JugeDonnees(config, client, charger_grilles(taches), indexer_cache(racine))

@@ -33,7 +33,8 @@ from __future__ import annotations
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -49,6 +50,7 @@ from slmsp.data.config import VerificationConfig
 from slmsp.data.juge_donnees import (
     INTERRUPTIONS_MAX,
     TENTATIVES_MAX,
+    FileOrdonnee,
     JugeDonnees,
     PlafondEstimeDepasse,
     VerdictDonnees,
@@ -103,6 +105,18 @@ def _motifs_juge(verdict: VerdictDonnees, seuils: Mapping[str, float]) -> list[M
     ]
 
 
+@dataclass(frozen=True)
+class _Preparation:
+    """Session après les contrôles déterministes, en attente du juge (ou non)."""
+
+    brut: SessionBrute
+    essai: dict[str, Any]
+    motifs: list[Motif]
+    source: str
+    cible: str
+    a_juger: bool
+
+
 class Verificateur:
     """Vérification des sessions CR, LC, CT d'un run `data-generate` (voir le module)."""
 
@@ -123,6 +137,14 @@ class Verificateur:
         self.essais_max = essais_max if essais_max is not None else config.essais_max
         if not 1 <= self.essais_max <= 3:
             raise ValueError("essais_max dans [1, 3] attendu")
+        if self.essais_max > ESSAIS_O6A:
+            # Revue O6a : un run créé avec essais_max 3 annoncerait des régénérations absentes
+            # et changerait de comportement à sa reprise après O6b.
+            raise ValueError(
+                f"essais_max {self.essais_max} : un seul essai tant que la régénération "
+                "(story O6b) n'est pas livrée"
+            )
+        self._file: FileOrdonnee | None = None
         self.plafond_estime_openrouter = plafond_estime_openrouter
         self._run: Run | None = None
         self._lecteur: LecteurGeneration | None = None
@@ -224,18 +246,78 @@ class Verificateur:
     def verifier(self, brut: SessionBrute) -> SessionBrute | AbandonSession | None:
         """Session retenue (`brut` inchangé), écartée (`AbandonSession`), ou `None` si le juge
         n'a pas conclu (session rejouable à la reprise). Lève `BudgetEpuise`,
-        `ErreurApiFournisseur` (session non écrite, rejouée à la reprise)."""
-        run, lecteur = self._ouvert()
-        candidat_id = f"mistral:{brut.appel_ids[-1]}"
+        `ErreurApiFournisseur` (session non écrite, rejouée à la reprise). Séquentiel ; la
+        génération passe par `soumettre` et `resultats` (jugements en parallèle)."""
+        preparation = self._preparer(brut)
+        verdict = None
+        if preparation.a_juger:
+            assert self.juge is not None
+            verdict = self.juge.juger_candidat(brut.tache, preparation.source, preparation.cible)
+        return self._conclure(preparation, verdict)
+
+    def soumettre(self, brut: SessionBrute, etiquette: Any) -> None:
+        """Contrôles déterministes tout de suite ; jugement mis en file (`appels_paralleles`
+        threads). Le résultat sort de `resultats`, dans l'ordre de soumission."""
+        preparation = self._preparer(brut)
+        appel: Callable[[], VerdictDonnees] | None = None
+        if preparation.a_juger:
+            juge = self.juge
+            assert juge is not None
+
+            def appel() -> VerdictDonnees:
+                return juge.juger_candidat(brut.tache, preparation.source, preparation.cible)
+
+        self._file_jugements().soumettre((preparation, etiquette), appel)
+
+    def transmettre(self, resultat: Any, etiquette: Any) -> None:
+        """Résultat non vérifié (autre Tâche, abandon) mis en file pour garder l'ordre."""
+        self._file_jugements().soumettre((resultat, etiquette), None)
+
+    def resultats(
+        self, *, attendre: bool = False
+    ) -> Iterator[tuple[Any, SessionBrute | AbandonSession | None, Exception | None]]:
+        """`(etiquette, résultat de verifier ou transmis, erreur)` dans l'ordre de soumission.
+        `erreur` (`BudgetEpuise`, `ErreurApiFournisseur`, `JugementAnnule`…) : session non
+        écrite, rejouée à la reprise."""
+        for (objet, etiquette), verdict, erreur in self._file_jugements().resultats(
+            attendre=attendre
+        ):
+            if erreur is not None:
+                yield etiquette, None, erreur
+            elif isinstance(objet, _Preparation):
+                yield etiquette, self._conclure(objet, verdict), None
+            else:
+                yield etiquette, objet, None
+
+    def arreter(self) -> None:
+        """Plus aucun jugement lancé (erreur, interruption) ; ceux en cours vont à leur terme."""
+        if self._file is not None:
+            self._file.arreter()
+
+    def fermer(self, *, attendre: bool = True) -> None:
+        if self._file is not None:
+            self._file.fermer(attendre=attendre)
+            self._file = None
+
+    def _file_jugements(self) -> FileOrdonnee:
+        if self._file is None:
+            paralleles = 1 if self.juge is None else self.juge.config.appels_paralleles
+            self._file = FileOrdonnee(paralleles)
+        return self._file
+
+    def _preparer(self, brut: SessionBrute) -> _Preparation:
+        """Contrôles déterministes (fil appelant) ; `a_juger` si le juge doit conclure."""
+        _run, lecteur = self._ouvert()
         essai: dict[str, Any] = {
             "essai": 1,
             "appel_ids": list(brut.appel_ids),
-            "candidat_id": candidat_id,
+            "candidat_id": f"mistral:{brut.appel_ids[-1]}",
             "motifs": [],
             "refus_par": None,
             "cle_verdict": None,
             "verdict": None,
         }
+        cible = source = ""
         try:
             self._rafraichir(lecteur, brut)
             cible = lecteur.reponse_finale(brut)
@@ -256,8 +338,17 @@ class Verificateur:
             )
         if refusee(motifs):
             essai["refus_par"] = "tests"
-        elif self.juge is not None:
-            verdict = self.juge.juger_candidat(brut.tache, source, cible)
+        a_juger = essai["refus_par"] is None and self.juge is not None
+        return _Preparation(brut, essai, motifs, source, cible, a_juger)
+
+    def _conclure(
+        self, preparation: _Preparation, verdict: VerdictDonnees | None
+    ) -> SessionBrute | AbandonSession | None:
+        """Écrit les fichiers de vérification (fil appelant seulement) et rend l'issue."""
+        run, _lecteur = self._ouvert()
+        brut, essai, motifs = preparation.brut, preparation.essai, preparation.motifs
+        candidat_id = essai["candidat_id"]
+        if verdict is not None and self.juge is not None:
             seuils = self.juge.config.seuils[brut.tache]
             if verdict.verdict in ("non-juge", "invalide"):
                 run.ajouter_jsonl(

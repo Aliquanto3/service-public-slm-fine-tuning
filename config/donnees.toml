@@ -132,6 +132,15 @@ sortie_estimee = 1500
 marge_raisonnement = 8000
 # Usage de budget (imputé au poste openrouter, config/budgets.toml).
 usage_budget = "juge-donnees-openrouter"
+# Délai de lecture HTTP (s) : DeepSeek V4 Pro met ~2,8 min par appel (calibrage O1), le défaut
+# du client (300 s) coupait l'appel.
+delai_lecture = 900.0
+# Délai total d'une tentative (s).
+delai_appel = 900.0
+# Durée maximale d'un appel, réessais compris (s), au moins delai_appel.
+duree_totale_max_appel = 1800.0
+# Jugements menés en parallèle (data juger, data generate --verifiee), verdicts écrits dans l'ordre.
+appels_paralleles = 8
 
 # Seuils d'acceptation (note >= seuil pour chaque critère), alignés sur les scores du test.
 # Fusion par critère avec les défauts du code : un critère omis garde son seuil par défaut ;
@@ -216,8 +225,8 @@ tolerance = 0.3
 # avec `validate` (url_inventee, valeur_absente, cr_sections_manquantes, ct_format_incomplet,
 # lc_valeur_perdue) restent toujours bloquants.
 [verification]
-# Essais par session au total (O6b : régénérations ; O6a n'en fait qu'un).
-essais_max = 3
+# Essais par session au total : 1 tant que la régénération (O6b) n'est pas livrée, puis 3.
+essais_max = 1
 # Gain de Kandel-Moles minimal d'une cible LC (copie de gain_km_min de evaluation.toml).
 gain_km_min = 10.0
 # Graine des tirages de echantillon.md et calibrage.md.
@@ -387,4 +396,4 @@ appel = '^[#*_\s]*(?:madame|monsieur|mesdames|messieurs|ma[iî]tre|docteur|\[[^\
 # Bloc politesse.
 politesse = '\b(?:agr[ée]er|salutations|consid[ée]ration|sentiments|cordialement|respectueusement)\b'
 # Bloc signature.
-signature = '^[#*_\s]*(?:\[[^\]\n]*(?:signat|nom|qualit|fonction|pr[ée]nom)[^\]\n]*\]|l[ea]\s+\S+|p\.?\s*o\.?\s|pour\s+l[ea]\b|sign[ée])'
+signature = '^[#*_\s]*(?:\[[^\]\n]*(?:signat|nom|qualit|fonction|pr[ée]nom)[^\]\n]*\]|l[ea]\s+\S+|p\.?\s*o\.?\s|pour\s+l[ea]\b|sign(?:[ée]|ature\b))'
