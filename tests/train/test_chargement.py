@@ -224,3 +224,20 @@ def test_preferences_balises_reecrit_les_appels(factices) -> None:
     )
     assert exemple["chosen"].startswith("<tool_call>\n")
     assert all(tools is not None for tools in tokenizer.appels_tools)
+
+
+def test_preferences_ecarte_les_paires_trop_longues(factices) -> None:
+    tokenizer = factices.Tokenizer()
+    config = charger_config_modele("smollm3-3b")
+    courte = chargement._Paire.model_validate(factices.paire(1))
+    longue = factices.paire(2)
+    longue["chosen"] = [{"role": "assistant", "content": " ".join(["<mot-factice>"] * 200)}]
+    paires = [courte, chargement._Paire.model_validate(longue)]
+    sans, stats_sans = chargement.preparer_preferences(tokenizer, paires, config_modele=config)
+    assert len(sans) == 2 and stats_sans["exclus_trop_longues"] == 0
+    limite = chargement._longueur_paire(tokenizer, sans[0]) + 5
+    avec, stats = chargement.preparer_preferences(
+        tokenizer, paires, config_modele=config, longueur_max=limite
+    )
+    assert len(avec) == 1 and avec[0] == sans[0]
+    assert stats == {"lignes": 2, "retenus": 1, "exclus_trop_longues": 1}

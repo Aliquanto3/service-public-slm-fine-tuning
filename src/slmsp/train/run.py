@@ -369,7 +369,7 @@ def executer(
     exemples: list[dict[str, Any]]
     if plan.entraineur == "orpo":
         exemples, stats = chargement.preparer_preferences(
-            tokenizer, jeu.lignes, config_modele=config_modele
+            tokenizer, jeu.lignes, config_modele=config_modele, longueur_max=config.longueur_max
         )
     else:
         exemples, stats = chargement.pretokeniser(
