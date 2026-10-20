@@ -93,6 +93,7 @@ from slmsp.mistral.generateur import (
     TACHES_OUTILLEES,
     Generateur,
     PrealableNonSatisfait,
+    raison_de_fin,
 )
 from slmsp.mistral.journal import USAGE_GENERATION, JournalMistral, journal_pour
 
@@ -476,6 +477,7 @@ def appels_journalises(journal: JournalMistral, session_id: str, modele: str | N
         for ligne in journal.appels_session(session_id)
         if ligne.statut == "ok"
         and ligne.reponse_brute is not None
+        and raison_de_fin(ligne.reponse_brute) != "length"  # jamais réutilisée (story C2)
         and (modele is None or ligne.modele_demande == modele)
     )
 

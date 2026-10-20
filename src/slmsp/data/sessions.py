@@ -158,6 +158,18 @@ class ContexteSessions:
     index_version: str | None = None
 
 
+def _parametres_compatibles(corps: Any, fin: str | None, max_tokens: int) -> bool:
+    """Une réponse journalisée est rejouable sans nouvel appel (story C2) : non tronquée, et
+    `max_tokens` identique à celui de l'appel courant (le modèle et le gabarit sont déjà
+    comparés). Sans `max_tokens` dans le corps, seul un arrêt normal suffit."""
+    if fin == "length":
+        return False
+    journalise = corps.get("max_tokens") if isinstance(corps, dict) else None
+    if journalise is None:
+        return fin in ("stop", "tool_calls")
+    return journalise == max_tokens
+
+
 def _projection(messages: Sequence[Any]) -> bytes:
     """Messages réduits à ce qui fait leur identité : `content` et appels d'outil
     (`id`, nom, arguments décodés) d'un `assistant`, (`tool_call_id`, `content`) d'un
@@ -292,8 +304,14 @@ class ExecuteurSessions:
         amorce_ids: Sequence[str],
         precedents: Sequence[Mapping[str, Any]],
     ) -> tuple[LigneAppel, dict[str, Any]] | None:
-        """Première ligne du journal de la session qui répond déjà à cet appel."""
+        """Première ligne du journal de la session qui répond déjà à cet appel.
+
+        Jamais réutilisée : une réponse tronquée (`finish_reason` `length`) ; une réponse dont
+        le `max_tokens` journalisé diffère de celui de l'appel courant (story C2). Sans
+        `max_tokens` journalisé (ancien format), seule une réponse `stop` ou `tool_calls`
+        est réutilisée."""
         prealables = self.ctx.generateur.prealables
+        max_tokens = self.ctx.generateur.max_tokens(gabarit.id, session.tache)
         ids = json_canonique(list(amorce_ids)).decode("utf-8")
         cible = _projection(precedents)
         if not self.ctx.journal.chemin.is_file():  # aucun appel encore journalisé
@@ -310,9 +328,12 @@ class ExecuteurSessions:
             ):
                 continue
             try:
-                messages = json.loads(ligne.requete)["messages"]
+                corps = json.loads(ligne.requete)
+                messages = corps["messages"]
                 message = message_assistant(ligne.reponse_brute)
             except (ValueError, KeyError, TypeError, ProvenanceInvalide):
+                continue
+            if not _parametres_compatibles(corps, raison_de_fin(ligne.reponse_brute), max_tokens):
                 continue
             if not isinstance(messages, list) or len(messages) != 1 + len(precedents):
                 continue

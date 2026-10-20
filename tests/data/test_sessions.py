@@ -287,3 +287,44 @@ def test_contenu_en_blocs_garde_le_texte_seul(monde: Any) -> None:
     resultat = monde.lancer(GENERIQUE, seed=seed)
     assert resultat.statut == "complet"
     assert "<raisonnement-factice>" not in json.dumps(monde.lignes(resultat, "brut.jsonl"))
+
+
+# --- Réutilisation du journal (story C2) -----------------------------------------------------
+
+
+def test_reponse_tronquee_journalisee_jamais_reutilisee(monde: Any) -> None:
+    seed = monde.ecrire_seed([monde.amorce("generique", "demande", ligne=1)])
+    monde.faux.reponses = [{"finish_reason": "length"}]
+    premier = monde.lancer(GENERIQUE, seed=seed)
+    assert _abandon(monde, premier)["motif"] == "reponse_tronquee"
+
+    reprise = monde.lancer(GENERIQUE, seed=seed)  # nouveau run, mêmes sessions
+    assert len(monde.faux.corps) == 2  # la réponse tronquée est rejouée, pas relue
+    assert reprise.statut == "complet"
+    (brut,) = monde.lignes(reprise, "brut.jsonl")
+    assert brut["appels_reutilises"] == 0 and brut["appels_nouveaux"] == 1
+
+
+def test_changement_de_max_tokens_invalide_la_reutilisation(monde: Any) -> None:
+    seed = monde.ecrire_seed([monde.amorce("generique", "demande", ligne=1)])
+    premier = monde.lancer(GENERIQUE, seed=seed)
+    assert premier.statut == "complet"
+    (ligne,) = monde.journal_lignes()
+    monde.faux.corps.clear()
+
+    from slmsp.data.sessions import _parametres_compatibles
+
+    corps = {"max_tokens": 100}
+    assert _parametres_compatibles(corps, "stop", 100)
+    assert not _parametres_compatibles(corps, "stop", 200)
+    assert not _parametres_compatibles(corps, "length", 100)
+    assert ligne["session_id"]
+
+
+def test_ancien_journal_sans_max_tokens(monde: Any) -> None:
+    from slmsp.data.sessions import _parametres_compatibles
+
+    assert _parametres_compatibles({}, "stop", 100)
+    assert _parametres_compatibles({}, "tool_calls", 100)
+    assert not _parametres_compatibles({}, "length", 100)
+    assert not _parametres_compatibles({}, None, 100)
