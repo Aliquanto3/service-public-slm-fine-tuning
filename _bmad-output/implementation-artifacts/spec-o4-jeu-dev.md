@@ -73,3 +73,16 @@ Décisions prises seul :
 - CO réels : ponctuation et espaces normalisés, coquilles de la source corrigées dans la référence (F2956, F32457).
 
 Reports : contre-vérification payante DeepSeek + GLM (`verifier_jeu_croise.py verifier --version dev1 --juges deepseek,glm`, ~1 à 1,5 €, pire cas ~4 € réservé), gel `relu-llm`, option `--ecart-admis` sans objet (RD complet). `data/train/v16` n'a pas de `train.jsonl` (seulement des préférences) : non contrôlé par la disjonction. Longueurs : CR faciles plus courtes que v1.1 (210 à 310 mots contre ~450), à confirmer par Anaël.
+
+## Revue (O4b)
+Revue du 2026-10-20, qui tient lieu de relecture Claude du jeu (détail dans `revue-o4b.md`). Échantillon de 24 items relus contre leurs sources : 3 défauts (12,5 %), tous corrigés, aucun item écarté.
+- medium, rejeté : CO-508 « connaitre » (graphie rectifiée, présente dans la source ; fautes = référence vérifiée sur les 20 CO).
+- medium, corrigé : dev1 sans contrôle de verbatim ni de sources → `tests/eval_outils/test_items_dev1.py`.
+- medium, corrigé : 5 LC dont un terme à conserver était absent du texte d'entrée (LC-503, LC-508, LC-509, LC-511, LC-512).
+- medium, corrigé : identifiant de catalogue des replis RD-502 et RD-513.
+- medium, corrigé : CO-518, faute à deux corrections justes, remplacée.
+- low, corrigé : la disjonction compare aussi la fiche, l'article LEGI et la ligne de corpus.
+- low, corrigé : la disjonction lit aussi les `preferences.jsonl`.
+- low, corrigé : test de citation des cassettes RD-501 à RD-520.
+- low, rejeté : fragments RD non normalisés et espaces de milliers, sans effet sur la notation.
+- low, rejeté : CT-509 et CT-518 reprennent le même scénario (signalé).

@@ -17,11 +17,15 @@ Même schéma et même procédé que v1.1 (`eval/construction/v1.1/README.md`) :
 
 ## Disjonction
 
-`verifier_jeu_croise.py disjonction --version dev1` : disjoint de v1.0, v1.1, `data/train/v*/train.jsonl` et des amorces `runs/data-seed/*/amorces.jsonl` (URL, textes identiques, inclusion de 5-grammes au seuil 0,5). Corrections faites pendant la construction : Q-502, RE-503, RE-505 et RE-518 (titres courts d'amorces seed contenus dans le texte), dates et horaires CT identiques à v1.0. Le type de courrier CT (vocabulaire fermé) n'entre plus dans la comparaison.
+`verifier_jeu_croise.py disjonction --version dev1` : disjoint de v1.0, v1.1, `data/train/v*/train.jsonl` et `preferences.jsonl`, et des amorces `runs/data-seed/*/amorces.jsonl` (URL, document source : fiche, article LEGI ou ligne de corpus, textes identiques, inclusion de 5-grammes au seuil 0,5). Corrections faites pendant la construction : Q-502, RE-503, RE-505 et RE-518 (titres courts d'amorces seed contenus dans le texte), dates et horaires CT identiques à v1.0. Le type de courrier CT (vocabulaire fermé) n'entre plus dans la comparaison.
 
 ## Second passage
 
 Relecture séparée de chaque item contre sa source (nombres des références retrouvés dans la source, calculs refaits, dates et jours de la semaine contrôlés). 2 rejets sur 162 verdicts : RD-519 (glose absente de la source) et CT-520 (dispositions prévoyant la formalité non fournies), corrigés en `version_item` 2 puis acceptés.
+
+## Relecture Claude (revue O4b)
+
+Échantillon de 24 items (3 par Tâche) relu contre les sources, plus des contrôles automatiques des 160 items (`tests/eval_outils/test_items_dev1.py`) : 8 items corrigés en `version_item` 2 (LC-503, LC-508, LC-509, LC-511, LC-512 : termes à conserver absents du texte ; RD-502, RD-513 : identifiant du catalogue ; CO-518 : faute à deux corrections justes). Détail : `_bmad-output/implementation-artifacts/revue-o4b.md`.
 
 ## Reste à faire (orchestrateur)
 
