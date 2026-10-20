@@ -55,10 +55,11 @@ from slmsp.mcp.enregistrement import SessionMcp, chemin_cassette, enregistrer
 from slmsp.mcp.erreurs import ErreurTransportMcp
 from slmsp.mcp.outils import valider_appel
 from slmsp.mistral.generateur import (
+    FINS_TRONQUEES,
     TACHES_OUTILLEES,
     Generateur,
     message_assistant,
-    raison_de_fin,
+    reponse_reutilisable,
 )
 from slmsp.mistral.journal import USAGE_GENERATION, JournalMistral, LigneAppel
 
@@ -156,18 +157,6 @@ class ContexteSessions:
     chemin_outils: Path
     tours_outils_max: int = TOURS_OUTILS_MAX
     index_version: str | None = None
-
-
-def _parametres_compatibles(corps: Any, fin: str | None, max_tokens: int) -> bool:
-    """Une réponse journalisée est rejouable sans nouvel appel (story C2) : non tronquée, et
-    `max_tokens` identique à celui de l'appel courant (le modèle et le gabarit sont déjà
-    comparés). Sans `max_tokens` dans le corps, seul un arrêt normal suffit."""
-    if fin == "length":
-        return False
-    journalise = corps.get("max_tokens") if isinstance(corps, dict) else None
-    if journalise is None:
-        return fin in ("stop", "tool_calls")
-    return journalise == max_tokens
 
 
 def _projection(messages: Sequence[Any]) -> bytes:
@@ -328,12 +317,11 @@ class ExecuteurSessions:
             ):
                 continue
             try:
-                corps = json.loads(ligne.requete)
-                messages = corps["messages"]
+                messages = json.loads(ligne.requete)["messages"]
                 message = message_assistant(ligne.reponse_brute)
             except (ValueError, KeyError, TypeError, ProvenanceInvalide):
                 continue
-            if not _parametres_compatibles(corps, raison_de_fin(ligne.reponse_brute), max_tokens):
+            if not reponse_reutilisable(ligne.requete, ligne.reponse_brute, max_tokens):
                 continue
             if not isinstance(messages, list) or len(messages) != 1 + len(precedents):
                 continue
@@ -352,7 +340,7 @@ class ExecuteurSessions:
         trouve = self._reutilisable(session, gabarit, amorce_ids, precedents)
         if trouve is not None:
             ligne, message = trouve
-            appel_id, fin = ligne.appel_id, raison_de_fin(ligne.reponse_brute)
+            appel_id = ligne.appel_id
             compteur.reutilises += 1
         else:
             actuel = self.ctx.generateur.gabarit(gabarit.id, session.tache)
@@ -364,13 +352,11 @@ class ExecuteurSessions:
             compteur.nouveaux += 1
             compteur.cout_eur += generation.reponse.cout_eur
             appel_id, fin = generation.appel_id, generation.reponse.finish_reason
-            if fin == "length":  # avant l'extraction : un raisonnement tronqué n'a pas de texte
+            if fin in FINS_TRONQUEES:  # avant l'extraction : raisonnement tronqué sans texte
                 compteur.appel_ids.append(appel_id)
-                raise Abandon("reponse_tronquee", f"appel {appel_id} : réponse tronquée (length)")
+                raise Abandon("reponse_tronquee", f"appel {appel_id} : réponse tronquée ({fin})")
             message = message_assistant(generation.reponse_brute)
         compteur.appel_ids.append(appel_id)
-        if fin == "length":
-            raise Abandon("reponse_tronquee", f"appel {appel_id} : réponse tronquée (length)")
         return message
 
     # --- RD : tours d'outils ---------------------------------------------------------------
