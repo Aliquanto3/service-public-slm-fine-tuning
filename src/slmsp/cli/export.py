@@ -82,11 +82,6 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
     source.add_argument("--depuis", metavar="TRAIN_RUN_ID", help="run d'entraînement complet")
     source.add_argument("--base", metavar="SLUG", help="export témoin de la base, sans adaptateur")
     p.add_argument(
-        "--purger-intermediaires",
-        action="store_true",
-        help="après un export complet au Q4_K_M valide, supprime hf-f16/ et modele-f16.gguf",
-    )
-    p.add_argument(
         "--tous-notes", action="store_true", help="avec `purger` : tous les exports notés"
     )
     p.add_argument(
@@ -219,6 +214,9 @@ def _exporter(args: argparse.Namespace) -> int:
     racine = _racine(args)
     if args.action == "purger":
         return _purger(args, racine)
+    if args.tous_notes or args.forcer_non_note or args.dry_run:
+        print("slmsp : export : --tous-notes, --forcer-non-note et --dry-run vont avec `purger`")
+        return int(CodeSortie.USAGE)
     if args.depuis is None and args.base is None:
         print("slmsp : export : --depuis ou --base requis (ou `export purger`)")
         return int(CodeSortie.USAGE)
@@ -249,9 +247,11 @@ def _exporter(args: argparse.Namespace) -> int:
         code = _sonder(run, ref, args.variante, racine)
         if code == int(CodeSortie.SUCCES) and charger_config_modele(source.slug).multimodal:
             code = _sonder_vision(run, source.slug)
-    if code == int(CodeSortie.SUCCES) and args.purger_intermediaires:
-        liberes = purge.purger_apres_export(run)
-        print(f"purge : intermédiaires supprimés, {_go(liberes)} libérés (Q4_K_M gardé)")
+    if code == int(CodeSortie.SUCCES):
+        print(
+            "intermédiaires (hf-f16/, modele-f16.gguf) gardés : après notation, "
+            "`slmsp export purger --tous-notes` les supprime"
+        )
     return code
 
 
@@ -260,7 +260,7 @@ def _go(octets: int) -> str:
 
 
 def _purger(args: argparse.Namespace, racine: Path) -> int:
-    if args.tous_notes == (args.depuis is not None):
+    if args.base is not None or args.tous_notes == (args.depuis is not None):
         print("slmsp : export purger : exactement un de --depuis ou --tous-notes")
         return int(CodeSortie.USAGE)
     suffixe = " (dry-run)" if args.dry_run else ""
@@ -274,17 +274,22 @@ def _purger(args: argparse.Namespace, racine: Path) -> int:
             )
             print(f"purge{suffixe} : {args.depuis} : {_go(liberes)} libérés")
             return int(CodeSortie.SUCCES)
-        total = 0
-        for export_id, octets in purge.exports_a_purger(racine):
-            if not args.dry_run:
-                purge.purger_depuis(export_id, racine=racine)
-            total += octets
-            print(f"purge{suffixe} : {export_id} : {_go(octets)}")
-    except purge.PurgeRefusee as exc:
+    except (purge.PurgeRefusee, purge.PurgePartielle) as exc:
         print(f"slmsp : {exc}")
         return int(CodeSortie.ERREUR)
+    total = 0
+    echecs = 0
+    for export_id, _octets in purge.exports_a_purger(racine):
+        try:
+            octets = purge.purger_depuis(export_id, racine=racine, dry_run=args.dry_run)
+        except (purge.PurgeRefusee, purge.PurgePartielle) as exc:
+            echecs += 1
+            print(f"slmsp : {exc}")
+            continue
+        total += octets
+        print(f"purge{suffixe} : {export_id} : {_go(octets)}")
     print(f"purge{suffixe} : total {_go(total)} libérés")
-    return int(CodeSortie.SUCCES)
+    return int(CodeSortie.ERREUR if echecs else CodeSortie.SUCCES)
 
 
 def png_uni(

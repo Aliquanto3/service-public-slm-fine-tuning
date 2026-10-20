@@ -450,7 +450,7 @@ def exporter(
     if delai <= 0:
         raise ConfigurationInvalide(f"export : délai des outils invalide ({delai} s)")
     dossier_export = base / "runs" / TYPE_RUN
-    if prevus > SEUIL_VERIFICATION_ESPACE:
+    if prevus > SEUIL_VERIFICATION_ESPACE or config_espace.espace_libre_go is not None:
         try:
             verifier_espace(dossier_export, prevus)
         except EspaceInsuffisant as exc:

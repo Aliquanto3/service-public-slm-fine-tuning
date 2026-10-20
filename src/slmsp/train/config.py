@@ -53,7 +53,10 @@ def charger_config_couts(dossier: str | Path | None = None) -> ConfigCouts:
 def charger_config_export(dossier: str | Path | None = None) -> ConfigExport:
     """Section `[export]` de `<dossier>/entrainement.toml` (absente : valeurs par défaut)."""
     base = Path(dossier) if dossier is not None else racine_projet() / "config"
-    return charger_toml(base / "entrainement.toml", ConfigEntrainement).export
+    chemin = base / "entrainement.toml"
+    if not chemin.is_file():
+        return ConfigExport()  # config absente (installation minimale) : défauts
+    return charger_toml(chemin, ConfigEntrainement).export
 
 
 # --- Run d'entraînement (story 10.4) -------------------------------------------------------
