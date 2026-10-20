@@ -105,6 +105,7 @@ def decodeur_json(octets: bytes, colonnes: Sequence[str]) -> Iterable[Mapping[st
 def config_petite(**volumes: int) -> ConfigDonnees:
     """Config réelle, volumes réduits (2 par Tâche) ; `generique` reste dans [10 %, 20 %]."""
     donnees = charger_config_donnees().model_dump()
+    donnees["alignement"]["longueur_sources_lc"] = None  # textes factices courts
     metier = {"Q": 2, "RD": 2, "CR": 2, "LC": 2, "CO": 2, "RE": 2, "CT": 2} | volumes
     metier.pop("generique", None)
     generique = volumes.get("generique", max(2, round(sum(metier.values()) * 0.15 / 0.85)))

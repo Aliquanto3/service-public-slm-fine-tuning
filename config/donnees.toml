@@ -108,3 +108,54 @@ LC = 150
 CT = 250
 # Idem (generique, sans référence mesurable).
 generique = 200
+
+# Alignement entraînement / évaluation (story O5). À l'évaluation, chaque item des Tâches CR, LC,
+# CT, RE et CO porte une consigne d'Agent rendue par `harness.prompts` (« Consigne : … ») ; à
+# l'entraînement ce message n'avait que le texte. Les formulations ci-dessous sont des consignes
+# génériques d'outillage (ni réponses ni exemples, D1) ; l'une d'elles est tirée par graine pour
+# chaque session. Une Tâche absente n'a pas de consigne.
+[alignement]
+# Graine du tirage de la consigne : une même session reçoit toujours la même.
+graine = 42
+
+[alignement.consignes_agent]
+# Langage clair.
+LC = [
+  "Réécris ce texte en langage clair pour un usager.",
+  "Rends ce texte simple et compréhensible par un usager, sans changer le fond.",
+  "Reformule ce texte en langage clair à l'attention d'un usager.",
+  "Simplifie ce texte pour qu'un usager le comprenne facilement.",
+]
+# Compte rendu.
+CR = [
+  "Rédige le compte rendu de cette réunion.",
+  "Fais le compte rendu de cet échange.",
+  "Établis un compte rendu structuré de cette réunion.",
+]
+# Courrier type.
+CT = [
+  "Rédige un courrier type à partir de ces éléments.",
+  "Prépare un modèle de courrier à partir des informations fournies.",
+  "Écris le courrier type correspondant à cette demande.",
+]
+# Résumé.
+RE = [
+  "Résume ce document.",
+  "Fais un résumé de ce document pour un Agent pressé.",
+  "Rédige une synthèse de ce document.",
+]
+# Correction.
+CO = [
+  "Corrige les erreurs de ce texte.",
+  "Relis ce texte et corrige ses fautes.",
+  "Rectifie l'orthographe et la grammaire du texte ci-dessous.",
+]
+
+# Longueur des textes sources LC : médiane de l'entrée LC du Jeu d'évaluation (278 mots,
+# statistique de `outils/comparer_entrainement_evaluation.py`), contre 108 mots à l'entraînement
+# en v14. Le seed ne garde que les textes entiers dans médiane ± tolerance (aucune troncature).
+[alignement.longueur_sources_lc]
+# Médiane (mots) de l'entrée LC du Jeu d'évaluation.
+mediane_mots = 278
+# Écart relatif admis autour de la médiane (0,3 = ± 30 %).
+tolerance = 0.3
