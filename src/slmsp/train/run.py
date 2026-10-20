@@ -410,6 +410,13 @@ def executer(
         "appel_ids_verifies": appels,
         "derogation": DEROGATION_ORPO if plan.entraineur == "orpo" else None,
     }
+    if plan.entraineur == "orpo":  # une reprise d'un run d'avant le filtre (505 paires) est refusée
+        resolue["filtre_longueur"] = {
+            "longueur_max": config.longueur_max,
+            "marge": chargement.MARGE_ORPO,
+            "retenus": stats["retenus"],
+            "exclus_trop_longues": stats["exclus_trop_longues"],
+        }
     if (decoupage := empreinte_decoupage(config_modele)) is not None:  # absente au défaut
         resolue["modele"]["decoupage_masque"] = decoupage
     if reprendre_run is None:
