@@ -12,7 +12,10 @@ jamais redemandé ni réservé deux fois. Tables :
 
 Statuts d'un lot : `reserve` (persisté, pas encore créé chez Anthropic), `en_cours` (créé,
 `batch_id` connu), `collecte`, `annule` (annulation confirmée), `abandonne` (création non
-confirmée). Les écritures sont transactionnelles ; rien n'est jamais supprimé. Les verdicts
+confirmée). Les écritures sont transactionnelles ; rien n'est jamais supprimé. Seule
+dérogation à « jamais réécrit » : `archiver_invalide` renomme la clé d'un verdict `invalide`
+(`<cle>#invalide-<horodatage>`, ligne conservée) pour le rejeu explicite, et remet son
+compteur d'échecs à zéro ; aucun autre chemin ne modifie une ligne. Les verdicts
 ne servent qu'au banc d'évaluation (AD-3 verrou 6) : ce module n'exporte rien vers `data` ni
 `train`.
 """

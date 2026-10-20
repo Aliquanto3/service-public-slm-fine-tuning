@@ -70,6 +70,8 @@ NOM_SCHEMA: Final = "verdict"
 MOTIF_INTERROMPUE: Final = "sortie-interrompue"
 ISSUE_INTERROMPUE: Final = "interrompue"
 MOTIF_ILLISIBLE: Final = "sortie-illisible"
+_TOKENS_CORRECTION: Final = 300
+"""Majorant des tokens du message de correction (écart et références dues)."""
 FINS_INTERROMPUES: Final = frozenset({"length", "max_tokens", "model_length"})
 """`finish_reason` d'une sortie coupée par la longueur (comparés en minuscules)."""
 
@@ -182,6 +184,7 @@ class JugeTiers:
         rejouer_invalides: bool = False,
     ) -> None:
         self.rejouer_invalides = rejouer_invalides
+        self._rejoues: set[str] = set()
         self.nom = nom
         self.config = config
         self.client = client
@@ -206,12 +209,21 @@ class JugeTiers:
         return _Preparee(demande.item, prompt, cle, estimer_tokens_entree(prompt))
 
     def _en_cache(self, cle: str) -> Any:
-        """Verdict en cache ; avec `rejouer_invalides`, un verdict `invalide` est retiré."""
+        """Verdict en cache ; avec `rejouer_invalides`, un verdict `invalide` est à rejuger.
+
+        Rien n'est archivé ici : l'archivage attend une réponse exploitable du juge
+        (`_liberer`), pour qu'un arrêt ou un budget épuisé laisse le cache intact.
+        """
         en_cache = self.cache.lire(cle)
         if en_cache is not None and en_cache.verdict.invalide and self.rejouer_invalides:
-            self.cache.archiver_invalide(cle)
             return None
         return en_cache
+
+    def _liberer(self, cle: str) -> None:
+        """Archive l'ancien verdict `invalide` de `cle`, une seule fois par instance."""
+        if self.rejouer_invalides and cle not in self._rejoues:
+            self._rejoues.add(cle)
+            self.cache.archiver_invalide(cle)
 
     def _uniques(self, demandes: Sequence[DemandeJugement]) -> tuple[list[_Preparee], dict]:
         preparees = [self._preparer(d) for d in demandes]
@@ -244,16 +256,19 @@ class JugeTiers:
             )
             for p in a_juger
         )
+        # Pire cas : ECHECS_MAX appels ; chaque relance renvoie la réponse précédente (au plus
+        # `max_tokens`) et la correction, en plus du prompt.
         pire = sum(
             cout_pire_cas(
                 registre.tarifs,
                 modele,
                 MODE,
-                p.tokens_estimes,
+                p.tokens_estimes + rang * (self.config.max_tokens + _TOKENS_CORRECTION),
                 self.config.max_tokens,
                 registre.config.majoration_entree,
             )
             for p in a_juger
+            for rang in range(ECHECS_MAX)
         )
         return EstimationCout(
             nb_demandes=len(uniques),
@@ -374,6 +389,7 @@ class JugeTiers:
                 self._journaliser(cle, item_id, reponse.usage, reponse.cout_eur, ISSUE_INTERROMPUE)
                 etat.issues[cle] = _Issue("non-juge", motif=MOTIF_INTERROMPUE)
                 return  # ni cache ni échec compté : rejouable
+            self._liberer(cle)  # nouveau verdict en vue : l'ancien invalide est archivé
             texte = extraire_json(reponse.texte)
             try:
                 if texte is None:
