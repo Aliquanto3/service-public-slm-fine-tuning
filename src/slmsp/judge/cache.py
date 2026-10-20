@@ -251,6 +251,21 @@ class CacheVerdicts:
             ),
         )
 
+    def archiver_invalide(self, cle: str) -> bool:
+        """Libère `cle` d'un verdict `invalide` pour le rejouer, sans rien supprimer.
+
+        La ligne passe sous la clé `<cle>#invalide-<horodatage>` et le compteur d'échecs
+        repart à zéro. Sans effet (faux) si `cle` est absente ou porte un verdict valide.
+        """
+        archive = f"{cle}#invalide-{_maintenant()}"
+        with self._transaction() as connexion:
+            curseur = connexion.execute(
+                "UPDATE verdicts SET cle = ? WHERE cle = ? AND invalide = 1", (archive, cle)
+            )
+            if curseur.rowcount:
+                connexion.execute("UPDATE echecs SET nombre = 0 WHERE cle = ?", (cle,))
+            return bool(curseur.rowcount)
+
     def ecrire(
         self,
         cle: str,

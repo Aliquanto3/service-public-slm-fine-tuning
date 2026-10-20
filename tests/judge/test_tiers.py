@@ -234,3 +234,51 @@ def test_estimer_usage_de_budget_inconnu(
     banc.cache = CacheVerdicts(tmp_path / "v.sqlite")
     with pytest.raises(ConfigurationInvalide):
         juge(banc, grille).estimer(demandes(items, doublures, "CR-001"))
+
+
+@pytest.mark.parametrize("garder", [0, 1])
+def test_references_manquantes_corrigees_par_un_second_tour(
+    banc: Any, grille: Grille, items: dict[str, Item], doublures: SimpleNamespace, garder: int
+) -> None:
+    """Échec observé en story C7 : `presence_elements` vide ou réduit à une entrée."""
+
+    def texte(corps: dict[str, Any]) -> str:
+        schema = corps["response_format"]["json_schema"]["schema"]
+        verdict = doublures.verdict_conforme(schema)
+        if len(corps["messages"]) == 1:  # premier tour : liste tronquée
+            elements = verdict["criteres"]["presence_elements"]
+            verdict["criteres"]["presence_elements"] = elements[:garder]
+        return json.dumps(verdict, ensure_ascii=False)
+
+    banc.faux.texte_defaut = texte
+    (resultat,) = juge(banc, grille).juger(demandes(items, doublures, "CR-001")).resultats
+    assert resultat.statut == "juge"
+    premier, second = banc.faux.corps()
+    assert len(premier["messages"]) == 1
+    assert [m["role"] for m in second["messages"]] == ["user", "assistant", "user"]
+    correction = second["messages"][-1]["content"]
+    assert "manquantes" in correction
+    refs = premier["response_format"]["json_schema"]["schema"]["properties"]["criteres"][
+        "properties"
+    ]["presence_elements"]["items"]["properties"]["ref"]["enum"]
+    assert all(ref in correction for ref in refs)
+
+
+def test_verdict_invalide_en_cache_rejoue_sur_demande(
+    banc: Any, grille: Grille, items: dict[str, Item], doublures: SimpleNamespace
+) -> None:
+    lot = demandes(items, doublures, "CR-001")
+    banc.faux.reponses.extend([{"texte": "{}"}, {"texte": "{}"}])
+    (invalide,) = juge(banc, grille).juger(lot).resultats
+    assert invalide.statut == "invalide"
+    (fige,) = juge(banc, grille).juger(lot).resultats  # sans option : le cache fait foi
+    assert fige.statut == "invalide" and fige.depuis_cache
+    avant = len(banc.faux.corps())
+    rejoueur = JugeTiers(
+        "factice", _config(), banc.client(), banc.cache, grille, rejouer_invalides=True
+    )
+    assert rejoueur.estimer(lot).nb_a_juger == 1
+    (rejoue,) = rejoueur.juger(lot).resultats
+    assert rejoue.statut == "juge" and not rejoue.depuis_cache
+    assert len(banc.faux.corps()) == avant + 1
+    assert banc.cache.echecs(invalide.cle) == 0
