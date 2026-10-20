@@ -405,3 +405,121 @@ def test_preferences_dans_la_disjonction(depot: Path) -> None:
     item = {"id": "Q-501", "tache": "Q", "entree": {"question": texte}, "provenance": []}
     conflits = vjc.controler_disjonction([item], depot)
     assert any("data/train/v9/preferences#1" in c for c in conflits), conflits
+
+
+# --- Story O4c ---------------------------------------------------------------------------------
+
+
+def test_parametres_du_juge_transmis() -> None:
+    """Sans `reasoning`, GLM raisonnait jusqu'à `max_tokens` : la config du juge est transmise."""
+    from slmsp.judge.config import ConfigJugeTiers
+
+    config = ConfigJugeTiers(
+        modele="<modele-factice>", temperature=0.0, max_tokens=8000, effort_raisonnement="low"
+    )
+    parametres = vjc.parametres_appel(config)
+    assert parametres["reasoning"] == {"effort": "low"}
+    assert parametres["temperature"] == 0.0
+    schema = parametres["response_format"]["json_schema"]
+    assert schema["strict"] is True and schema["schema"] is vjc.SCHEMA_VERDICT
+    assert parametres["provider"] == {"require_parameters": True}
+    objet = ConfigJugeTiers(modele="<m>", max_tokens=10, format_reponse="json_object")
+    assert vjc.parametres_appel(objet)["response_format"] == {"type": "json_object"}
+    assert "reasoning" not in vjc.parametres_appel(objet)
+
+
+def test_relance_corrective_apres_sortie_vide() -> None:
+    prompts: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        prompts.append(prompt)
+        return "" if len(prompts) == 1 else verdict()
+
+    lignes = vjc.verifier_items(ITEMS[:1], ["deepseek"], appeler)
+    assert lignes[0]["decision"] == "retenu"
+    assert len(prompts) == 2 and prompts[1].startswith("Ta réponse précédente")
+    assert identifiant_du(prompts[1]) == ITEMS[0]["id"]  # consigne d'origine incluse
+
+
+def test_relance_bornee() -> None:
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(juge)
+        return "{}"
+
+    lignes = vjc.verifier_items(ITEMS[:1], ["deepseek", "glm"], appeler)
+    assert lignes[0]["decision"] == "incomplet"
+    assert len(appels) == 2 * (vjc.RELANCES_MAX + 1)
+
+
+def test_incomplet_rejoue_seulement_le_juge_manquant(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:1])
+    appels: list[str] = []
+    panne = {"glm": True}
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(juge)
+        if juge == "glm" and panne["glm"]:
+            raise TimeoutError("<delai-factice>")
+        return verdict()
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 1
+    panne["glm"] = False
+    appels.clear()
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert appels == ["glm"]
+
+
+def test_verdict_d_une_ancienne_consigne_non_repris(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:1])
+    ancien = {
+        "item_id": ITEMS[0]["id"],
+        "item_sha256": vjc.empreinte_item(ITEMS[0]),
+        "tache": "Q",
+        "juges": {"deepseek": json.loads(verdict(ambigu=True)), "glm": None},
+        "decision": "incomplet",
+        "motifs": ["glm : pas de verdict valide"],
+    }
+    ecrire(depot / "eval/construction/dev1/verdicts-croises.jsonl", [ancien])
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(juge)
+        return verdict()
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert appels == ["deepseek", "glm"]
+
+
+def test_rejet_conteste_reverifie_une_fois(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    reponses: dict[tuple[str, str], str | Exception] = {
+        ("deepseek", ITEMS[0]["id"]): verdict(ambigu=True)
+    }
+    appels: list[str] = []
+    base = appelant(reponses)
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(identifiant_du(prompt))
+        return base(juge, prompt)
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    ecrire(
+        depot / "eval/construction/dev1/contestations.jsonl",
+        [
+            {
+                "item_id": ITEMS[0]["id"],
+                "item_sha256": vjc.empreinte_item(ITEMS[0]),
+                "justification": "<justification-factice>",
+            }
+        ],
+    )
+    appels.clear()
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert set(appels) == {ITEMS[0]["id"]}  # le rejet contesté seul, par les deux juges
+    courant = vjc.verdicts_courants(depot / "eval/construction/dev1/verdicts-croises.jsonl")
+    assert courant[ITEMS[0]["id"]]["apres_contestation"] is True
+    appels.clear()
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert appels == []  # une seule revérification
