@@ -580,13 +580,20 @@ def _conditions_perimees(fichier: Path) -> bool:
         valeur = tomllib.loads(fichier.read_text(encoding="utf-8"))["mistral"][
             "conditions_verifiees_le"
         ]
-    except (OSError, KeyError, tomllib.TOMLDecodeError):
-        return False  # charger_prealables signalera le fichier invalide
+    except KeyError:
+        return False  # charger_prealables signalera la clé absente
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        from slmsp.mistral.conditions import ConditionsAVerifier
+
+        raise ConditionsAVerifier(
+            f"{fichier} illisible ({type(exc).__name__}) : génération bloquée"
+        ) from None
     return valeur != date.today()
 
 
 def _verifier_conditions(*, ecrire: bool = True) -> Any:
     from slmsp import net
+    from slmsp.core.var import dossier_var
     from slmsp.mistral.conditions import verifier_conditions
 
     racine = racine_projet()
@@ -595,7 +602,7 @@ def _verifier_conditions(*, ecrire: bool = True) -> Any:
         fabrique_client=lambda: net.client("outillage"),
         aujourd_hui=date.today(),
         ecrire=ecrire,
-        journal=racine / "runs" / "mistral-conditions" / "journal.jsonl",
+        journal=dossier_var() / "mistral-conditions.jsonl",
     )
     suite = "date du jour inscrite" if resultat.ecrit else "rien écrit"
     _consigner(f"conditions Mistral inchangées (SHA {resultat.sha_obtenu[:12]}…) : {suite}")

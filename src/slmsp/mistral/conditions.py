@@ -4,13 +4,14 @@ GET de `conditions_url` par le client réseau `outillage`, SHA-256 des octets re
 à `conditions_sha256` : la ligne `conditions_verifiees_le` de `config/donnees.toml` passe à la
 date du jour (édition ciblée, commentaires conservés). Différent ou erreur réseau : aucune
 mise à jour, `ConditionsAVerifier` (relecture d'Anaël requise). Chaque vérification est
-consignée dans `runs/mistral-conditions/journal.jsonl`.
+consignée dans `<SLMSP_VAR_DIR>/mistral-conditions.jsonl` (état machine, hors convention des runs).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -23,7 +24,11 @@ from slmsp.core.erreurs import SlmspError
 
 __all__ = ["ConditionsAVerifier", "ResultatConditions", "verifier_conditions"]
 
-_LIGNE_DATE = re.compile(r"^(conditions_verifiees_le\s*=\s*)(?:\d{4}-\d{2}-\d{2}|\"[^\"]*\")", re.M)
+_LIGNE_DATE = re.compile(
+    r"^(conditions_verifiees_le\s*=\s*)(?:\d{4}-\d{2}-\d{2}|\"[^\"]*\"|'[^']*')", re.M
+)
+_ENTETE_MISTRAL = re.compile(r"^\[mistral\][^\r\n]*\r?$", re.M)
+_ENTETE_TABLE = re.compile(r"^\[", re.M)
 
 
 class ConditionsAVerifier(SlmspError):
@@ -94,12 +99,24 @@ def verifier_conditions(
         )
     ecrit = False
     if ecrire:
-        texte = fichier.read_text(encoding="utf-8")
-        nouveau, n = _LIGNE_DATE.subn(lambda m: f"{m.group(1)}{aujourd_hui.isoformat()}", texte)
+        with fichier.open(encoding="utf-8", newline="") as f:
+            texte = f.read()
+        debut = _ENTETE_MISTRAL.search(texte)
+        if debut is None:
+            raise ConditionsAVerifier(f"{fichier} : table [mistral] introuvable")
+        suivant = _ENTETE_TABLE.search(texte, debut.end())
+        fin = suivant.start() if suivant else len(texte)
+        corps, n = _LIGNE_DATE.subn(
+            lambda m: f"{m.group(1)}{aujourd_hui.isoformat()}", texte[debut.end() : fin]
+        )
         if n != 1:
             raise ConditionsAVerifier(f"{fichier} : ligne conditions_verifiees_le introuvable")
+        nouveau = texte[: debut.end()] + corps + texte[fin:]
         if nouveau != texte:
-            fichier.write_text(nouveau, encoding="utf-8", newline="")
+            temporaire = fichier.with_name(fichier.name + ".tmp")
+            with temporaire.open("w", encoding="utf-8", newline="") as f:
+                f.write(nouveau)
+            os.replace(temporaire, fichier)
         ecrit = True
     _journaliser(
         journal,
