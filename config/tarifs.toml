@@ -97,3 +97,15 @@ note = "à vérifier par Anaël sur la page de prix de Mistral avant la généra
 [modeles."mistral-large-4".modes.direct]
 entree = 1.36
 sortie = 4.18
+
+# Juge croisé Kimi (story 15.2). Tarif PRUDENT PROVISOIRE, à renseigner par Anaël après
+# `slmsp eval juges-tiers --verifier` (le relevé réel n'a pas été fait : aucun appel en story).
+[modeles."moonshotai/kimi-k2"]
+devise = "USD"
+date = 2026-10-20
+source = "valeur prudente provisoire (story 15.2), non relevée"
+note = "à renseigner par Anaël d'après le relevé --verifier, puis majorer par prudence"
+
+[modeles."moonshotai/kimi-k2".modes.direct]
+entree = 1.0
+sortie = 3.0
