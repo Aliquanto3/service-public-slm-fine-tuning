@@ -464,3 +464,55 @@ def test_juges_du_jeu_retire_le_second_juge_d_un_jeu_dev() -> None:
         assert "second" not in notation._juges_du_jeu(juges, jeu).description
     for jeu in ("v1.1", "v1.0", ""):
         assert notation._juges_du_jeu(juges, jeu).second is second
+
+
+def test_noter_retire_le_second_juge_avant_le_manifeste_du_run(
+    depot_eval: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`noter` applique la règle avant `nouveau_run` : manifeste sans second, aucun appel."""
+    from evaluation_factices import ITEMS_8, JugeFactice, verdict_factice
+
+    from slmsp.core.artefacts import nouveau_run, ouvrir_run
+    from slmsp.core.items import lire_jeu
+    from slmsp.core.schemas.generation import Generation
+    from slmsp.evaluation import generation as phase_generation
+    from slmsp.judge.cache import CacheVerdicts
+
+    run = nouveau_run(
+        phase_generation.TYPE_RUN,
+        "granite-4.0-1b",
+        {"phase": "generation", "items": list(ITEMS_8)},
+        racine=depot_eval,
+        modele_ref="base:granite-4.0-1b",
+        quantification="q4_k_m",
+        variante_llamacpp="cpu",
+        jeu_version="v1.0",
+    )
+    jeu = lire_jeu("v1.0", depot_eval)
+    for identifiant in ITEMS_8:
+        run.ajouter_jsonl(
+            phase_generation.FICHIER_GENERATIONS,
+            Generation(
+                item_id=identifiant,
+                tache=jeu.item(identifiant).code,
+                statut="ok",
+                sortie_canonique={"texte": f"<réponse-{identifiant}>"},
+                trace=[{"type": "fin", "raison": "terminee"}],
+                duree_ms=1,
+            ),
+        )
+    run.terminer("complet")
+    # Le jeu de calibrage v1.0 joue ici le rôle d'un jeu dev* : seul le prédicat change.
+    monkeypatch.setattr(notation, "jeu_sans_second_juge", lambda jeu: jeu == "v1.0")
+    cache = CacheVerdicts(tmp_path / "verdicts.sqlite")
+    second = JugeFactice(cache, "second")
+    juges = notation.Juges(
+        principal=JugeFactice(cache, "principal", fabriquer=lambda i: verdict_factice(i, max)),
+        second=second,
+        cache=cache,
+        description={"principal": {"modele": "factice"}, "second": {"modele": "mistral"}},
+    )
+    rapport = notation.noter(run.run_id, juges=juges, racine=depot_eval)
+    config = ouvrir_run(rapport.run.run_id, racine=depot_eval).manifeste.config
+    assert "second" not in config["juges"]
+    assert rapport.demandes_second == 0 and second.recus == []

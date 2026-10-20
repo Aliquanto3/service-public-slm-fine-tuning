@@ -49,7 +49,12 @@ from slmsp.core.schemas.verdict import Verdict
 from slmsp.evaluation import config as cfg
 from slmsp.evaluation import generation as phase_generation
 from slmsp.evaluation.controles import controler
-from slmsp.evaluation.gel import sha256_lf, tirer_echantillons, verifier_manifeste
+from slmsp.evaluation.gel import (
+    jeu_sans_second_juge,
+    sha256_lf,
+    tirer_echantillons,
+    verifier_manifeste,
+)
 from slmsp.evaluation.relecture import NOM_RELECTURE, NOM_SCORES, rendre_relecture
 from slmsp.evaluation.scores import Jugement, calculer_scores
 from slmsp.judge.cache import CacheVerdicts
@@ -109,11 +114,6 @@ class Juges:
     """Modèles et réglages des juges, inscrits dans la config du run (jamais dans les scores)."""
     nom_principal: str = JUGE_CLAUDE
     """Juge principal : `claude` ou le nom d'un juge tiers ; inscrit dans `scores.json`."""
-
-
-def jeu_sans_second_juge(jeu: str | None) -> bool:
-    """Vrai pour tout jeu de développement (`dev*`) : le second juge Mistral n'y tourne jamais."""
-    return jeu is not None and jeu.startswith("dev")
 
 
 def _juges_du_jeu(juges: Juges, jeu_version: str) -> Juges:
@@ -392,6 +392,7 @@ def noter(
     jeu_version = manifeste_parent.jeu_version
     assert jeu_version is not None
     evaluation = config if config is not None else cfg.charger_evaluation()
+    juges = _juges_du_jeu(juges, jeu_version)  # avant le manifeste du run (story 15.4)
 
     manifeste_sha: str | None = None
     if jeu_version == VERSION_CALIBRAGE:
@@ -552,7 +553,9 @@ def _noter_dans(
         and j.statut == "juge"
     ]
     second = _Issue()
-    if juges.second is not None and demandes_second:
+    if juges.second is None:
+        demandes_second = []
+    elif demandes_second:
         dire(f"Second juge : {len(demandes_second)} demande(s).")
         juge_second = juges.second
         second = _juger(lambda: juge_second.juger(demandes_second, echantillon), demandes_second)
