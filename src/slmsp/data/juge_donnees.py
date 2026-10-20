@@ -17,13 +17,14 @@ Règles :
   (`data` n'importe pas `slmsp.judge`, AD-1).
 - **Verdict** recalculé par le code avec les seuils `[juge_donnees.seuils.<TACHE>]` (note
   `>=` seuil) ; celui du modèle (`verdict_modele`) n'est qu'informatif. CR : `couverture` =
-  rappel des décisions et actions (partielle = 1/2 ; 1 si la transcription n'en contient
-  aucune). Une sortie non conforme après une relance donne `invalide` (ni accepté, ni mis en
-  cache) ; une sortie interrompue (`finish_reason` de longueur) donne `non-juge`.
+  rappel des décisions et actions (partielle = 1/2 ; 0 et motif `couverture-non-evaluable`
+  si le juge n'en extrait aucune). Une sortie non conforme après une relance corrective donne
+  `invalide` (ni accepté, ni mis en cache) ; une sortie interrompue (`finish_reason` de
+  longueur) donne `non-juge`.
 - **Cache** par empreinte `sha256(modèle, effort, version du prompt, SHA de la grille,
-  source, candidat)`, indexé sur les lignes `verdicts.jsonl` des runs `data-*` existants
-  (`indexer_cache`) : un verdict connu n'est ni redemandé ni réservé, et son verdict est
-  recalculé avec les seuils courants.
+  schéma et critères, source, candidat)`, indexé sur les lignes `verdicts.jsonl` des runs
+  `data-*` existants (`indexer_cache`) : un verdict connu n'est ni redemandé ni réservé, et
+  son verdict est recalculé avec les seuils courants.
 
 Contrat de bibliothèque (réutilisé par O6) : `JugeDonnees.juger_candidat(tache, source,
 candidat) -> VerdictDonnees`, sans écriture de run (l'appelant écrit `VerdictDonnees.ligne()`).
@@ -33,6 +34,8 @@ candidat) -> VerdictDonnees`, sans écriture de run (l'appelant écrit `VerdictD
 candidat jugé), `bilan.jsonl` (une ligne par invocation), `rapport.json` (run `complet`
 seulement) ; statut `complet`, `partiel-budget` (`BudgetEpuise`, reprise par
 `reprendre_run_id`), `partiel-erreur` (erreur d'API, candidats non jugés) ou `interrompu`.
+Une sortie interrompue est consignée dans `interruptions.jsonl` ; après `INTERRUPTIONS_MAX`
+interruptions, le candidat n'est plus redemandé à la reprise (`interrompu-plafond`).
 """
 
 from __future__ import annotations
@@ -85,8 +88,16 @@ TYPE_RUN: Final = "data-juger"
 NOM_VERDICTS: Final = "verdicts.jsonl"
 NOM_BILAN: Final = "bilan.jsonl"
 NOM_RAPPORT: Final = "rapport.json"
-VERSION_PROMPT: Final = 1
-"""Version du cadre du prompt (placement de la source et du candidat), dans la clé du cache."""
+NOM_INTERRUPTIONS: Final = "interruptions.jsonl"
+INTERRUPTIONS_MAX: Final = 2
+"""Au-delà, un candidat toujours interrompu n'est plus redemandé à la reprise (plafond)."""
+MOTIF_PLAFOND_INTERRUPTIONS: Final = "interrompu-plafond"
+LONGUEUR_EXTRAIT_MIN: Final = 5
+"""Longueur minimale (normalisée) d'un extrait : une citation triviale (« le ») est rejetée."""
+MOTIF_COUVERTURE_NON_EVALUABLE: Final = "couverture-non-evaluable"
+VERSION_PROMPT: Final = 2
+"""Version du cadre du prompt (placement de la source et du candidat), dans la clé du cache.
+v2 : source et candidat entre balises à identifiant dérivé de leur contenu (revue O1)."""
 TACHES_JUGEES: Final = ("CR", "LC", "CT")
 """Tâches de l'étage 1 (RE et CO : option étage 2)."""
 DOSSIER_GRILLES: Final = Path("config") / "prompts" / "juge-donnees"
@@ -96,7 +107,14 @@ LONGUEUR_MOTIF: Final = 300
 CARACTERES_PAR_TOKEN: Final = 3
 MARGE_TOKENS: Final = 100
 TENTATIVES_MAX: Final = 2
-"""Une sortie non conforme est redemandée une fois, puis le verdict est `invalide`."""
+"""Une sortie non conforme est redemandée une fois (relance corrective qui rappelle l'écart),
+puis le verdict est `invalide`."""
+RELANCE_CORRECTIVE: Final = (
+    "Ta sortie précédente n'est pas conforme : {ecart}. Rends uniquement l'objet JSON complet "
+    "demandé, avec tous les critères et toutes les listes du schéma, sans autre texte."
+)
+"""Consigne d'outillage de la relance (aucune réponse ni exemple, D1) ; `ecart` est le motif
+produit par le code (`SortieNonConforme`), jamais un extrait de texte."""
 FINS_INTERROMPUES: Final = frozenset({"length", "max_tokens", "model_length"})
 MOTIF_INTERROMPUE: Final = "sortie-interrompue"
 LISTES_PAR_TACHE: Final[dict[str, tuple[str, ...]]] = {
@@ -252,7 +270,7 @@ def _filtrer_extraits(extraits: Iterable[str], *textes: str) -> tuple[list[str],
     gardes, rejetes = [], 0
     for extrait in extraits:
         norme = normaliser_extrait(extrait)
-        if norme and any(norme in texte for texte in normes):
+        if len(norme) >= LONGUEUR_EXTRAIT_MIN and any(norme in texte for texte in normes):
             gardes.append(extrait)
         else:
             rejetes += 1
@@ -263,9 +281,11 @@ def _filtrer_extraits(extraits: Iterable[str], *textes: str) -> tuple[list[str],
 
 
 def _couverture(listes: Mapping[str, Any]) -> float:
+    """Rappel des décisions et actions ; 0 (non évaluable, donc refus) si le juge n'en extrait
+    aucune : un juge qui omet tout ne doit pas faire accepter le candidat."""
     elements = [*listes.get("decisions", []), *listes.get("actions", [])]
     if not elements:
-        return 1.0
+        return 0.0
     poids = {"presente": 1.0, "partielle": 0.5}
     return sum(poids.get(e["statut"], 0.0) for e in elements) / len(elements)
 
@@ -398,6 +418,8 @@ class JugeDonnees:
         self.grilles = dict(grilles)
         self.cache: dict[str, dict[str, Any]] = cache if cache is not None else {}
         self.session_id = nouvelle_session(PREFIXE_SESSION)
+        self.cout_total = 0.0
+        """Coût de tous les appels faits, y compris ceux d'un verdict qui a levé ensuite."""
 
     def description(self) -> dict[str, Any]:
         """Modèle, réglages, version du prompt et SHA des grilles, inscrits dans le run."""
@@ -417,7 +439,8 @@ class JugeDonnees:
         return grille
 
     def cle(self, tache: str, source: str, candidat: str) -> str:
-        """Empreinte du cache (modèle, effort, version du prompt, grille, source, candidat)."""
+        """Empreinte du cache (modèle, effort, version du prompt, grille, schéma et critères,
+        source, candidat)."""
         return sha256_hex(
             json_canonique(
                 [
@@ -425,6 +448,8 @@ class JugeDonnees:
                     self.config.effort_cle,
                     VERSION_PROMPT,
                     self._grille(tache).sha256,
+                    sha256_hex(json_canonique(schema_sortie(tache))),
+                    CRITERES_JUGE_DONNEES[tache],
                     source,
                     candidat,
                 ]
@@ -432,8 +457,16 @@ class JugeDonnees:
         )
 
     def prompt(self, tache: str, source: str, candidat: str) -> str:
-        """Grille de la Tâche, emplacements remplis en une passe (aucun remplacement imbriqué)."""
-        valeurs = {"source": source, "candidat": candidat}
+        """Grille de la Tâche, emplacements remplis en une passe (aucun remplacement imbriqué).
+
+        Source et candidat sont placés entre balises dont l'identifiant dérive de leur contenu :
+        un texte ne peut pas fermer sa propre balise (injection depuis une sortie Mistral), et
+        la grille déclare ce contenu comme une donnée, jamais une instruction."""
+        jeton = sha256_hex(json_canonique([source, candidat]))[:16]
+        valeurs = {
+            "source": f"<source-{jeton}>\n{source}\n</source-{jeton}>",
+            "candidat": f"<candidat-{jeton}>\n{candidat}\n</candidat-{jeton}>",
+        }
         return re.sub(
             r"\{(source|candidat)\}", lambda m: valeurs[m.group(1)], self._grille(tache).texte
         )
@@ -458,7 +491,8 @@ class JugeDonnees:
             cout_estime(registre.tarifs, modele, MODE, t, self.config.sortie_estimation)
             for t in a_juger
         )
-        pire = sum(
+        # Pire cas : chaque candidat peut être redemandé une fois (sortie non conforme).
+        pire = TENTATIVES_MAX * sum(
             cout_pire_cas(
                 registre.tarifs,
                 modele,
@@ -501,6 +535,7 @@ class JugeDonnees:
             extraits_invalides=int(ligne.get("extraits_invalides") or 0),
             verdict_modele=ligne.get("verdict_modele"),
             depuis_cache=True,
+            motif=ligne.get("motif"),
         )
 
     def juger_candidat(self, tache: str, source: str, candidat: str) -> VerdictDonnees:
@@ -514,17 +549,19 @@ class JugeDonnees:
         prompt = self.prompt(tache, source, candidat)
         tokens = self.tokens_entree(tache, prompt)
         cout, appels, erreur = 0.0, [], ""
+        messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
         for _ in range(TENTATIVES_MAX):
             reponse = self.client.appeler(
                 self.config.usage_budget,
                 self.session_id,
-                [{"role": "user", "content": prompt}],
+                messages,
                 modele=self.config.modele,
                 max_tokens=self.config.max_tokens,
                 tokens_entree_estimes=tokens,
                 parametres=self._parametres(tache),
             )
             cout += reponse.cout_eur
+            self.cout_total += reponse.cout_eur
             appels.append(reponse.appel_id)
             if (reponse.finish_reason or "").lower() in FINS_INTERROMPUES:
                 return VerdictDonnees(
@@ -539,6 +576,14 @@ class JugeDonnees:
                 sortie = _lire_sortie(tache, reponse.texte)
             except SortieNonConforme as exc:
                 erreur = str(exc)
+                # Relance corrective : la sortie fautive et l'écart constaté par le code.
+                correction = RELANCE_CORRECTIVE.format(ecart=erreur)
+                messages = [
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": reponse.texte},
+                    {"role": "user", "content": correction},
+                ]
+                tokens += math.ceil((len(reponse.texte) + len(correction)) / CARACTERES_PAR_TOKEN)
                 continue
             verdict = self._verdict(tache, cle, sortie, source, candidat, cout, tuple(appels))
             self.cache[cle] = verdict.ligne()
@@ -570,6 +615,9 @@ class JugeDonnees:
             extraits[nom], rejetes = _filtrer_extraits(critere.extraits, candidat, source)
             invalides += rejetes
         notes = _notes(tache, {n: c.note for n, c in sortie.criteres.items()}, listes)
+        motif = None
+        if tache == "CR" and not (listes.get("decisions") or listes.get("actions")):
+            motif = MOTIF_COUVERTURE_NON_EVALUABLE
         return VerdictDonnees(
             tache=tache,
             cle=cle,
@@ -581,6 +629,7 @@ class JugeDonnees:
             extraits_invalides=invalides,
             verdict_modele=sortie.verdict_modele,
             cout_eur=cout,
+            motif=motif,
             appel_ids=appels,
         )
 
@@ -734,6 +783,7 @@ def lancer_jugement(
     base = Path(racine).resolve()
     retenus = limiter([c for c in candidats if c.tache in taches], limite)
     deja: set[str] = set()
+    interruptions: Counter[str] = Counter()
     if reprendre_run_id is not None:
         precedent = ouvrir_run(reprendre_run_id, racine=base)
         deja = {
@@ -741,7 +791,20 @@ def lancer_jugement(
             for ligne in precedent.lire_jsonl(NOM_VERDICTS)
             if isinstance(ligne, dict) and "candidat_id" in ligne
         }
-    a_juger = [c for c in retenus if c.candidat_id not in deja]
+        interruptions.update(
+            str(ligne["candidat_id"])
+            for ligne in precedent.lire_jsonl(NOM_INTERRUPTIONS)
+            if isinstance(ligne, dict) and "candidat_id" in ligne
+        )
+    non_juges: Counter[str] = Counter()
+    a_juger = []
+    for c in retenus:
+        if c.candidat_id in deja:
+            continue
+        if interruptions[c.candidat_id] >= INTERRUPTIONS_MAX:
+            non_juges[MOTIF_PLAFOND_INTERRUPTIONS] += 1
+            continue
+        a_juger.append(c)
     estimation = juge.estimer([(c.tache, c.source, c.texte) for c in a_juger])
     resume = (
         f"{estimation.nb_a_juger} candidat(s) à juger, {estimation.nb_en_cache} en cache ; "
@@ -770,8 +833,7 @@ def lancer_jugement(
             racine=base,
         )
     statut, motif = "complet", None
-    non_juges: Counter[str] = Counter()
-    cout_invocation = 0.0
+    cout_depart = juge.cout_total
     try:
         for candidat in a_juger:
             try:
@@ -782,9 +844,18 @@ def lancer_jugement(
             except ErreurApiFournisseur as exc:
                 statut, motif = "partiel-erreur", f"{type(exc).__name__} : {exc}"
                 break
-            cout_invocation += verdict.cout_eur
             if verdict.verdict == "non-juge":
                 non_juges[verdict.motif or "non-juge"] += 1
+                run.ajouter_jsonl(
+                    NOM_INTERRUPTIONS,
+                    {
+                        "candidat_id": candidat.candidat_id,
+                        "cle": verdict.cle,
+                        "motif": verdict.motif,
+                        "cout_eur": verdict.cout_eur,
+                        "appel_ids": list(verdict.appel_ids),
+                    },
+                )
                 continue
             run.ajouter_jsonl(
                 NOM_VERDICTS,
@@ -804,6 +875,8 @@ def lancer_jugement(
     if statut == "complet" and non_juges:
         statut = "partiel-erreur"
         motif = f"{sum(non_juges.values())} candidat(s) non jugé(s), rejouables par reprise"
+    # Coût de tous les appels de l'invocation, y compris une 1re tentative dont la relance a levé.
+    cout_invocation = juge.cout_total - cout_depart
     rapport = rapport_depuis(run.lire_jsonl(NOM_VERDICTS), non_juges)
     rapport.update({"statut": statut, "motif": motif, "cout_invocation_eur": cout_invocation})
     run.ajouter_jsonl(NOM_BILAN, rapport)

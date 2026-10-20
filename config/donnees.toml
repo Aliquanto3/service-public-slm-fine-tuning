@@ -119,23 +119,29 @@ modele = "deepseek/deepseek-v4-pro"
 # Température d'échantillonnage (0 : notation reproductible).
 temperature = 0.0
 # Tokens de sortie maximum, raisonnement compris ; réservés au registre à chaque appel (pire cas).
-max_tokens = 8000
+# DeepSeek V4 Pro raisonne 7 500 à 8 000 tokens même en effort low : à 8 000, un quart des CR
+# étaient coupés (constat C7, juges tiers portés à 16 000).
+max_tokens = 16000
 # Effort de raisonnement envoyé en `reasoning.effort`.
 effort_raisonnement = "low"
 # Format de réponse : schéma JSON strict par Tâche.
 format_reponse = "json_schema"
 # Tokens de sortie estimés par candidat (estimation affichée avant lancement).
 sortie_estimee = 1500
-# Tokens de raisonnement ajoutés à l'estimation.
-marge_raisonnement = 2000
+# Tokens de raisonnement ajoutés à l'estimation (7 500 à 8 000 observés en effort low, C7).
+marge_raisonnement = 8000
 # Usage de budget (imputé au poste openrouter, config/budgets.toml).
 usage_budget = "juge-donnees-openrouter"
 
 # Seuils d'acceptation (note >= seuil pour chaque critère), alignés sur les scores du test.
+# Fusion par critère avec les défauts du code : un critère omis garde son seuil par défaut ;
+# une Tâche dont tous les seuils sont nuls est refusée au chargement.
 # CR : `couverture` est le rappel des décisions et actions (partielle = 1/2), calculé par le code.
 [juge_donnees.seuils.CR]
 # Aucune invention (0/1).
 invention = 1
+# Sections Participants, Points abordés, Décisions et Actions présentes (0/1).
+structure = 1
 # Rappel minimal des décisions et actions de la transcription, dans [0, 1].
 couverture = 0.8
 

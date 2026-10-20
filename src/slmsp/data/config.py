@@ -223,7 +223,7 @@ class GenerateurDonnees(ModeleConfig):
 
 def _seuils_defaut() -> dict[str, dict[str, float]]:
     return {
-        "CR": {"invention": 1, "couverture": 0.8},
+        "CR": {"invention": 1, "structure": 1, "couverture": 0.8},
         "LC": {"fidelite": 2, "termes": 1},
         "CT": {"conformite": 2, "invention": 1},
     }
@@ -238,11 +238,11 @@ class JugeDonneesConfig(ModeleConfig):
 
     modele: Texte = "deepseek/deepseek-v4-pro"
     temperature: float | None = Field(default=0.0, ge=0, le=0, allow_inf_nan=False)
-    max_tokens: Annotated[StrictInt, Field(ge=1)] = 8000
+    max_tokens: Annotated[StrictInt, Field(ge=1)] = 16000
     effort_raisonnement: Literal["minimal", "low", "medium", "high"] | None = "low"
     format_reponse: Literal["json_schema", "json_object"] = "json_schema"
     sortie_estimee: Annotated[StrictInt, Field(ge=1)] = 1500
-    marge_raisonnement: Annotated[StrictInt, Field(ge=0)] = 2000
+    marge_raisonnement: Annotated[StrictInt, Field(ge=0)] = 8000
     usage_budget: Texte = "juge-donnees-openrouter"
     seuils: dict[str, dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]]] = Field(
         default_factory=_seuils_defaut
@@ -266,8 +266,15 @@ class JugeDonneesConfig(ModeleConfig):
                     raise ValueError(f"critère inconnu pour {tache}")
                 elif seuil > criteres[critere]:
                     raise ValueError(f"seuil {tache}.{critere} au-delà de la note maximale")
-        # Une Tâche absente du fichier garde ses seuils par défaut.
-        return {**_seuils_defaut(), **valeurs}
+        # Fusion par critère : une Tâche absente, ou un critère absent d'une Tâche surchargée,
+        # garde son seuil par défaut (une table partielle ne retire aucun seuil).
+        fusion = _seuils_defaut()
+        for tache, seuils in valeurs.items():
+            fusion[tache].update(seuils)
+        for tache, seuils in fusion.items():
+            if not any(seuil > 0 for seuil in seuils.values()):
+                raise ValueError(f"seuils {tache} tous nuls : la Tâche accepterait tout")
+        return fusion
 
     @property
     def sortie_estimation(self) -> int:
