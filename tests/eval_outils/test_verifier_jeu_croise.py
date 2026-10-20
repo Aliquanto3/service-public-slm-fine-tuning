@@ -295,3 +295,54 @@ def test_prompt_sans_exemple_de_reponse_cible() -> None:
     prompt = vjc.prompt_verification(ITEMS[0])
     assert prompt.count('"coherent"') == 1  # la clé demandée, aucun exemple de verdict
     assert ITEMS[0]["id"] in prompt
+
+
+# --- Revue O4a ---------------------------------------------------------------------------------
+
+
+def test_sources_attendues_des_q_comptent_comme_url(depot: Path) -> None:
+    ancien = item("Q-003", mots("p", 30), "https://exemple.invalide/prov")
+    ancien["sources_attendues"] = ["https://exemple.invalide/attendue/"]
+    ecrire(depot / "eval/jeu/v1.1/items.jsonl", [ancien])
+    neuf = item("Q-501", mots("z", 30), "https://exemple.invalide/neuf")
+    neuf["sources_attendues"] = ["https://Exemple.invalide/attendue"]
+    sortie = conflits(depot, [neuf])
+    assert sortie == ["Q-501 : URL source déjà utilisée par v1.1/Q-003"]
+
+
+def test_amorce_d_un_run_seed_recouverte_refusee(depot: Path) -> None:
+    ecrire(
+        depot / "runs/data-seed/20261017-000000-seed-abcd/amorces.jsonl",
+        [{"amorce_id": "q.factice.0", "texte": "<amorce> factice a b"}],
+    )
+    sortie = conflits(depot, [item("Q-501", "<amorce> factice a b", "https://exemple.invalide/n")])
+    assert any("runs/data-seed/20261017-000000-seed-abcd/q.factice.0" in c for c in sortie)
+    assert any("texte identique" in c for c in sortie)
+
+
+def test_texte_court_identique_detecte(depot: Path) -> None:
+    ecrire(
+        depot / "eval/jeu/v1.1/items.jsonl",
+        [item("Q-002", "mot1 mot2 mot3", "https://exemple.invalide/v11")],
+    )
+    sortie = conflits(depot, [item("Q-501", "mot1 mot2 mot3", "https://exemple.invalide/n")])
+    assert any("texte identique à v1.1/Q-002" in c for c in sortie)
+
+
+def test_item_modifie_reverifie(depot: Path) -> None:
+    items = [dict(x) for x in ITEMS[:2]]
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", items)
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(identifiant_du(prompt))
+        return verdict()
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    appels.clear()
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert appels == []  # inchangés : rien à rejouer
+    items[1] = {**items[1], "entree": {"consigne": "<c>", "texte": mots("modifie", 9)}}
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", items)
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert set(appels) == {items[1]["id"]}

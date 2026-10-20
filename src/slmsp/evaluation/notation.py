@@ -144,6 +144,12 @@ def ouvrir_juges(
     if cfg_jeu.juge_principal is not None:
         from slmsp.evaluation.juges_tiers import ouvrir_juge_tiers
 
+        if mode_appel is not None:
+            raise ValueError(
+                f"--mode-juge sans objet pour le jeu {jeu} : juge principal tiers "
+                f"{cfg_jeu.juge_principal!r} (appels directs OpenRouter)"
+            )
+
         tiers = ouvrir_juge_tiers(cfg_jeu.juge_principal, racine)
         principal_juge: Any = tiers
         cache = tiers.cache

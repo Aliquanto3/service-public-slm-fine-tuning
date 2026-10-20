@@ -9,7 +9,8 @@ Sous-commandes :
 
 - `disjonction` : aucun item de `devN` ne partage une URL, un texte source ou un recouvrement
   de n-grammes (seuils de `config/donnees.toml`, `[anti_fuite]`) avec v1.0, v1.1 ni avec les
-  jeux d'entraînement `data/train/v*/train.jsonl`. Lecture seule, aucun réseau ; code de
+  jeux d'entraînement `data/train/v*/train.jsonl` ni les amorces `runs/data-seed/*/amorces.jsonl`.
+  Lecture seule, aucun réseau ; code de
   sortie 1 au moindre conflit. Le cosinus d'embeddings n'est pas recalculé ici : `seed` et
   `filter` l'appliquent aux versions protégées (dont `devN`).
 - `verifier` : contre-vérification croisée (cohérence item / référence / grille, ambiguïté,
@@ -26,6 +27,7 @@ Aucun contenu d'entraînement n'est produit : les juges ne reçoivent que des it
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -40,8 +42,8 @@ MOTIF_DEV = re.compile(r"^dev[0-9]+$")
 VERSIONS_REFERENCE = ("v1.0", "v1.1")
 SEUIL_DEFAUT = 0.5
 N_DEFAUT = 5
-LONGUEUR_TEXTE_MIN = 40
-"""Une valeur texte plus courte n'est pas retenue comme « texte source » identique."""
+MOTS_TEXTE_MIN = 3
+"""Une valeur texte de moins de mots n'est pas retenue comme « texte » identique (« oui »)."""
 NOM_VERDICTS = "verdicts-croises.jsonl"
 NOM_RAPPORT = "rapport-verification-croisee.json"
 USAGE_BUDGET = "juge-tiers-openrouter"
@@ -99,11 +101,17 @@ def url_canonique(url: str) -> str:
 
 
 def urls_item(item: Mapping[str, Any]) -> set[str]:
-    """URL de provenance d'un item (clé `url` de chaque entrée de `provenance`)."""
+    """URL de provenance d'un item (`url` de chaque entrée de `provenance`) et
+    `sources_attendues` des Q (comme `slmsp.core.items`)."""
     urls: set[str] = set()
     for source in item.get("provenance") or []:
         if isinstance(source, Mapping) and isinstance(source.get("url"), str):
             urls.add(url_canonique(source["url"]))
+    reference = item.get("reference")
+    for conteneur in (item, reference if isinstance(reference, Mapping) else {}):
+        for url in conteneur.get("sources_attendues") or []:
+            if isinstance(url, str) and url.strip():
+                urls.add(url_canonique(url))
     return urls
 
 
@@ -165,7 +173,7 @@ class _Reference:
             self.urls.setdefault(url, nom)
         ensemble: set[tuple[str, ...]] = set()
         for texte in textes:
-            if len(texte) >= LONGUEUR_TEXTE_MIN:
+            if len(texte.split()) >= MOTS_TEXTE_MIN:
                 self.textes.setdefault(texte, nom)
             ensemble |= _ngrammes(texte, self.n)
         rang = len(self.noms)
@@ -194,7 +202,8 @@ class _Reference:
 
 
 def construire_reference(racine: Path, n: int) -> tuple[_Reference, list[str]]:
-    """Index de v1.0, v1.1 et `data/train/v*/train.jsonl` ; liste des jeux lus."""
+    """Index de v1.0, v1.1, `data/train/v*/train.jsonl` et des amorces des runs seed
+    (`runs/data-seed/*/amorces.jsonl`) ; liste des jeux lus."""
     reference = _Reference(n)
     lus: list[str] = []
     for version in VERSIONS_REFERENCE:
@@ -216,6 +225,17 @@ def construire_reference(racine: Path, n: int) -> tuple[_Reference, list[str]]:
             for rang, exemple in enumerate(lire_jsonl(chemin), 1):
                 textes, urls = textes_exemple(exemple)
                 reference.ajouter(f"data/train/{dossier.name}#{rang}", textes, urls)
+    seeds = racine / "runs" / "data-seed"
+    if seeds.is_dir():
+        for chemin in sorted(seeds.glob("*/amorces.jsonl")):
+            nom_run = chemin.parent.name
+            lus.append(f"runs/data-seed/{nom_run}")
+            for amorce in lire_jsonl(chemin):
+                texte = amorce.get("texte")
+                textes = [t for t in [_normaliser(texte)] if t] if isinstance(texte, str) else []
+                reference.ajouter(
+                    f"runs/data-seed/{nom_run}/{amorce.get('amorce_id', '?')}", textes, ()
+                )
     return reference, lus
 
 
@@ -325,6 +345,7 @@ def verifier_items(
         lignes.append(
             {
                 "item_id": item.get("id"),
+                "item_sha256": empreinte_item(item),
                 "tache": item.get("tache"),
                 "juges": verdicts,
                 "decision": etat,
@@ -357,6 +378,12 @@ def rapport_rejets(lignes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "global": _bilan(global_),
         "par_tache": {t: _bilan(c) for t, c in sorted(par_tache.items())},
     }
+
+
+def empreinte_item(item: Mapping[str, Any]) -> str:
+    """SHA-256 du JSON canonique de l'item : un item modifié est revérifié."""
+    canonique = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonique.encode("utf-8")).hexdigest()
 
 
 def verdicts_courants(chemin: Path) -> dict[str, dict[str, Any]]:
@@ -438,8 +465,15 @@ def cmd_verifier(
     construction = racine / "eval" / "construction" / version
     chemin = construction / NOM_VERDICTS
     deja = verdicts_courants(chemin)
+
+    def _a_jour(item: Mapping[str, Any], ligne: Mapping[str, Any] | None) -> bool:
+        return ligne is not None and ligne.get("item_sha256") == empreinte_item(item)
+
     a_faire = [
-        i for i in items if deja.get(str(i.get("id")), {}).get("decision") in (None, "incomplet")
+        i
+        for i in items
+        if not _a_jour(i, deja.get(str(i.get("id"))))
+        or deja[str(i.get("id"))].get("decision") == "incomplet"
     ]
     if appeler is None:
         appeler = ouvrir_appelant(juges, racine)
@@ -450,7 +484,7 @@ def cmd_verifier(
             sortie.write(json.dumps(ligne, ensure_ascii=False, sort_keys=True) + "\n")
     courants = verdicts_courants(chemin)
     rapport = rapport_rejets(
-        [courants[str(i.get("id"))] for i in items if str(i.get("id")) in courants]
+        [courants[str(i.get("id"))] for i in items if _a_jour(i, courants.get(str(i.get("id"))))]
     )
     rapport["juges"] = list(juges)
     (construction / NOM_RAPPORT).write_text(

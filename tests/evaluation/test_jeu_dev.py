@@ -281,6 +281,32 @@ def test_jeu_du_run_lit_le_jeu_du_run_de_generation(tmp_path: Path) -> None:
     assert notation.jeu_du_run(run.run_id, tmp_path) == "dev1"
 
 
+def test_mode_juge_refuse_pour_un_jeu_a_juge_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Revue O4a : `--mode-juge` ne s'applique qu'à Claude ; jamais ignoré en silence."""
+    import slmsp.evaluation.juges_tiers as module_tiers
+
+    monkeypatch.setattr(
+        module_tiers, "ouvrir_juge_tiers", lambda *a, **k: pytest.fail("juge tiers ouvert")
+    )
+    with pytest.raises(ValueError, match="--mode-juge sans objet"):
+        notation.ouvrir_juges(racine_projet(), "batch", "dev1")
+
+
+def test_reprise_avec_un_autre_jeu_refusee_avant_les_juges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revue O4a : `--reprendre` d'un run dev1 avec `--jeu v1.1` ne change pas de juge."""
+    from slmsp.cli import main
+    from slmsp.core.artefacts import nouveau_run
+    from slmsp.core.erreurs import CodeSortie
+
+    run = nouveau_run("eval-generation", "x", {}, racine=tmp_path, jeu_version="dev1")
+    monkeypatch.setattr(notation, "ouvrir_juges", lambda *a, **k: pytest.fail("juges ouverts"))
+    commande = ["eval", "run", "--phase", "toutes", "--reprendre", run.run_id]
+    code = main([*commande, "--jeu", "v1.1", "--racine", str(tmp_path)])
+    assert code == CodeSortie.USAGE
+
+
 # --- Scores ----------------------------------------------------------------------------------
 
 

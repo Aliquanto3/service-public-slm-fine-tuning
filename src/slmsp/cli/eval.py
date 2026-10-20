@@ -382,7 +382,14 @@ def executer_run(args: argparse.Namespace) -> int:
         if manquants:
             return _usage_run(f"{', '.join(manquants)} requis (ou --reprendre RUN_ID)")
         try:
-            jeu = args.jeu or notation.jeu_du_run(args.reprendre, racine)
+            jeu = args.jeu
+            if args.reprendre is not None:
+                jeu = notation.jeu_du_run(args.reprendre, racine)
+                if args.jeu is not None and args.jeu != jeu:
+                    return _usage_run(
+                        f"--jeu {args.jeu} différent du jeu du run repris ({jeu}) : "
+                        "les juges dépendent du jeu"
+                    )
             juges = notation.ouvrir_juges(racine, args.mode_juge, jeu)  # avant toute génération
         except ValueError as exc:
             return _usage_run(str(exc))
@@ -501,9 +508,17 @@ def executer_comparer(args: argparse.Namespace) -> int:
     """`slmsp eval comparer` : bootstrap apparié des scores de runs de notation."""
     from slmsp.evaluation import bootstrap
 
-    resultat = bootstrap.comparer_runs(
-        args.runs, racine=args.racine, tirages=args.bootstrap, graine=args.graine
-    )
+    try:
+        resultat = bootstrap.comparer_runs(
+            args.runs,
+            racine=args.racine,
+            tirages=args.bootstrap,
+            graine=args.graine,
+            autoriser_jeux_differents=args.autoriser_jeux_differents,
+        )
+    except ValueError as exc:
+        print(f"slmsp : eval comparer : {exc}", file=sys.stderr)
+        return int(CodeSortie.USAGE)
     tableau = bootstrap.tableau_markdown(resultat)
     print(tableau)
     if args.sortie is not None:
@@ -683,6 +698,11 @@ def enregistrer(sous_parseurs: argparse._SubParsersAction) -> None:
     comparer.add_argument("--bootstrap", type=_entier_positif, default=2000, help="tirages")
     comparer.add_argument("--graine", type=int, default=7, help="graine du rééchantillonnage")
     comparer.add_argument("--sortie", metavar="FICHIER", help="écrire aussi le tableau Markdown")
+    comparer.add_argument(
+        "--autoriser-jeux-differents",
+        action="store_true",
+        help="comparer malgré des jeux ou des juges principaux différents (avertissement)",
+    )
     comparer.add_argument("--racine", help="racine du dépôt (défaut : racine du projet)")
     comparer.set_defaults(func=executer_comparer)
 

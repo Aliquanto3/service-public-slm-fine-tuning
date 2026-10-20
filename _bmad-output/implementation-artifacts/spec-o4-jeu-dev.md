@@ -58,3 +58,6 @@ Décisions prises seul :
 - Juge du jeu dev : `glm` par défaut provisoire (**à confirmer par Anaël**).
 
 Reports pour O4b : intégration du rapport de vérification croisée au MANIFEST (`gel` n'a pas de champ pour lui), option `--ecart-admis RD` du gel, `eval/construction/dev1/`, cassettes `RD-5xx`.
+
+## Revue
+Revue du 2026-10-20 (détail : `revue-o4a.md`) : 5 medium corrigés (`sources_attendues` et amorces seed dans la disjonction, `--jeu` cohérent avec le run repris, `eval comparer` refuse jeux ou juges différents sauf option, verdicts croisés indexés par SHA d'item), 2 low corrigés (textes courts identiques, `--mode-juge` refusé avec juge tiers), 2 low rejetés (extras présents dans le venv ; clé de cache déjà propre au modèle). Juge du jeu dev : GLM-5.3, décision d'Anaël confirmée.
