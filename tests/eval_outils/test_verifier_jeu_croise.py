@@ -596,3 +596,27 @@ def test_consigne_neutre_sans_incitation_a_retenir() -> None:
     assert "points_cles_reference" in prompt and "fictif" in prompt
     for incitation in ("ne rendent pas", "n'est pas un défaut", "parmi d'autres"):
         assert incitation not in prompt
+
+
+def test_disjonction_incomplete_sans_train_ni_seed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Un worktree sans `data/train` ni `runs/data-seed` ne se déclare pas « disjoint »."""
+    ecrire(tmp_path / "eval/jeu/v1.0/items.jsonl", [item("Q-001", mots("a", 30))])
+    ecrire(tmp_path / "eval/jeu/dev2/items.jsonl", [item("Q-601", mots("z", 30))])
+    assert vjc.main(["disjonction", "--version", "dev2", "--racine", str(tmp_path)]) == 1
+    sortie = capsys.readouterr().out
+    assert "INCOMPLET" in sortie
+    assert "disjoint" not in sortie.replace("INCOMPLET", "")
+
+
+def test_calibrage_dans_la_reference(depot: Path) -> None:
+    ecrire(
+        depot / "eval/calibrage/echantillon-calibrage.jsonl",
+        [item("Q-301", mots("k", 30), "https://exemple.invalide/calib")],
+    )
+    reference, lus = vjc.construire_reference(depot, 5)
+    assert "calibrage" in lus
+    copie = item("Q-701", mots("k", 30), "https://exemple.invalide/calib")
+    sortie = vjc.controler_disjonction([copie], depot, version="dev2")
+    assert any("calibrage/Q-301" in c for c in sortie), sortie

@@ -58,3 +58,11 @@ Décisions prises seul :
 À confirmer par Anaël : aucune décision de fond.
 
 Suite pour l'orchestrateur (payante, hors story) : `python eval/outils/verifier_jeu_croise.py verifier --version dev2 --juges deepseek,glm` (320 appels, environ 1,7 $, pire cas environ 4 $ avec une relance par appel), puis `python eval/outils/construire_jeu.py assembler --version dev2` (retire les rejetés), puis gel `relu-llm` (non fait cette nuit).
+
+## Revue
+
+- low, second avis, corrigé : `disjonction` sans `--reference` en worktree affichait « disjoint » sans lire `data/train` ni `runs/data-seed` ; elle affiche désormais INCOMPLET et sort en 1 si aucun des deux n'est lu (test).
+- low, second avis, corrigé : `eval/calibrage/echantillon-calibrage.jsonl` entre dans la référence de disjonction (seed le protège déjà) (test).
+- low, second avis, corrigé : CR-601, « la date retenue par Mme Royer » (absente) devient « la date retenue en séance (confirmée par M. Lebrun) » dans les notes et le brouillon ; piège et consigne CR inchangés ; `nb_mots` 221 -> 224. Le SHA d'assemblage de dev2 change (le jeu n'est pas gelé) ; les verdicts du second passage restent valables (même fait, attribution levée).
+- low, second avis, rejeté : dates CR du corps sans année ; en-têtes datés avec année, contrôle OK, laissé tel quel.
+- Note : 3 tests de `test_jeu_dev.py` (`ouvrir_juges`) échouent dans ce worktree sur `import anthropic` absent du venv (environnement, sans rapport avec le diff) ; à revérifier depuis le venv principal.

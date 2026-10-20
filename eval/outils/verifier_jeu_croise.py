@@ -273,6 +273,14 @@ def construire_reference(
             reference.ajouter(nom, textes_item(item), urls_item(item))
             for source in sources_item(item):
                 reference.sources.setdefault(source, nom)
+    calibrage = racine / "eval" / "calibrage" / "echantillon-calibrage.jsonl"
+    if calibrage.is_file():
+        lus.append("calibrage")
+        for item in lire_jsonl(calibrage):
+            nom = f"calibrage/{item.get('id', '?')}"
+            reference.ajouter(nom, textes_item(item), urls_item(item))
+            for source in sources_item(item):
+                reference.sources.setdefault(source, nom)
     train = racine / "data" / "train"
     if train.is_dir():
         for dossier in sorted(train.glob("v*")):
@@ -609,6 +617,12 @@ def cmd_disjonction(racine: Path, version: str, reference: Path | None = None) -
     print(f"{len(items)} item(s) de {version} contre : {', '.join(lus) or 'aucun jeu'}")
     for conflit in conflits:
         print(f"CONFLIT {conflit}")
+    if not any(nom.startswith(("data/train/", "runs/data-seed/")) for nom in lus):
+        print(
+            "INCOMPLET : ni data/train ni runs/data-seed lus dans la référence "
+            f"({reference}) ; relancer avec --reference <dépôt principal>"
+        )
+        return 1
     if not conflits:
         print("disjoint")
     return 1 if conflits else 0
