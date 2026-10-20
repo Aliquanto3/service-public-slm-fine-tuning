@@ -6,12 +6,11 @@ tache: verification
 
 ## Consigne
 
-Phrases fixes de l'outillage, une par code de motif de refus (contrôles déterministes de slmsp.data.verification, critères du juge de données préfixés par juge_). Le Générateur en compose l'emplacement corrections des gabarits de correction : la phrase de chaque code refusé, puis les passages vérifiés de la réponse refusée ou de la source, puis, pour un critère du juge, son observation filtrée. Ce sont des consignes ; aucune ne donne une formulation de réponse.
+Phrases fixes de l'outillage, une par code de motif de refus (contrôles déterministes de slmsp.data.verification, critères du juge de données préfixés par juge_). Le Générateur en compose l'emplacement corrections des gabarits de correction : la phrase de chaque code refusé, puis les passages vérifiés (sous-chaînes exactes) de la réponse refusée ou de la source ; aucun texte libre du juge n'y entre. Ce sont des consignes ; aucune ne donne une formulation de réponse.
 
 ## Emplacements
 
 - libelle_extraits : Passages concernés
-- libelle_motif : Observation du contrôle
 - url_inventee : N'écris aucune adresse web qui ne figure pas dans le texte fourni.
 - valeur_absente : N'écris aucun nombre, aucune date, aucun montant et aucune référence qui ne figurent pas dans le texte fourni.
 - lc_valeur_perdue : Reprends tous les montants, toutes les dates, toutes les durées et toutes les références du texte, avec leurs valeurs exactes.

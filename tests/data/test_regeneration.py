@@ -3,7 +3,7 @@
 Doublures de `tests/data/conftest.py` (Mistral) et du banc OpenRouter de `test_juge_donnees`,
 aucun appel réel ; textes factices (D1). Le test D1 reconstruit la requête de régénération
 depuis le seul gabarit de correction, les amorces de la session et le bloc rendu (phrases
-fixes, extraits vérifiés, observation filtrée) : toute autre chaîne le fait échouer.
+fixes, extraits vérifiés) : toute autre chaîne le fait échouer ; aucun texte libre du juge.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from slmsp.harness.taches import charger_taches  # noqa: E402
 from slmsp.mistral.generateur import (  # noqa: E402
     MotifCorrection,
     charger_plafonds_mots,
-    filtrer_motif,
 )
 
 from .test_build import pub, reponse_cr  # noqa: E402
@@ -116,11 +115,14 @@ def test_refus_des_tests_puis_regeneration_retenue_et_prompt_d1(monde: Any) -> N
     assert monde.faux.corps[1]["messages"] == [{"role": "user", "content": attendu}]
 
 
-def test_refus_du_juge_regenere_avec_observation_filtree(monde: Any, tmp_path: Path) -> None:
+def test_refus_du_juge_aucun_texte_libre_du_juge_envoye(monde: Any, tmp_path: Path) -> None:
+    """Revue O6b (D1) : le motif du juge, même hors guillemets (« écrire plutôt … »,
+    « remplacer X par Y »), n'entre dans aucune requête Mistral, octet par octet."""
     banc = banc_factice(tmp_path)
     refus = json.loads(sortie("LC", notes={"fidelite": 0, "termes": 1}))
+    libre = "ecrire plutot : <reecriture-libre-factice>. remplacer Vous devez par <y-factice>"
     refus["criteres"]["fidelite"].update(
-        motif="Le texte dit « Vous devez » mais il fallait « une phrase-reecrite-factice ».",
+        motif=f"Le texte dit « Vous devez » mais il fallait « <cite-factice> ». {libre}",
         extraits=["Vous devez", "<extrait-absent-factice>"],
     )
     banc.faux.reponses.append({"texte": json.dumps(refus, ensure_ascii=False)})
@@ -131,8 +133,13 @@ def test_refus_du_juge_regenere_avec_observation_filtree(monde: Any, tmp_path: P
     envoye = requete(monde, 1)
     textes = phrases()
     assert textes["juge_fidelite"] in envoye and "« Vous devez »" in envoye
-    assert "phrase-reecrite-factice" not in envoye
+    for fragment in ("cite-factice", "reecriture-libre-factice", "y-factice", "ecrire plutot"):
+        assert fragment not in envoye
     assert "<extrait-absent-factice>" not in envoye
+    brut = json.dumps(monde.faux.corps, ensure_ascii=False).encode("utf-8")
+    assert libre.encode("utf-8") not in brut and b"reecriture-libre-factice" not in brut
+    # Le motif reste consigné (verification.jsonl), jamais envoyé.
+    assert any(libre in m["message"] for m in ligne["essais"][0]["motifs"])
     assert len(banc.faux.corps()) == 2
 
 
@@ -262,14 +269,13 @@ def test_amorce_de_corrections_jamais_fournie_par_l_appelant(monde: Any) -> None
         2,
         [
             MotifCorrection("valeur_absente", ("98765", "<forge-hors-cible>")),
-            MotifCorrection("lc_titre", (), "<observation-hors-juge>"),
+            MotifCorrection("lc_titre"),
         ],
         appel_refuse=appel,
         amorce_ids=ids,
     )
     assert amorce.auteur_contenu == "verification" and amorce.emplacement == "corrections"
     assert "98765" in amorce.texte and "forge" not in amorce.texte
-    assert "observation-hors-juge" not in amorce.texte
     meme = generateur.amorce_corrections(
         session,
         "LC",
@@ -314,15 +320,6 @@ def test_emplacement_corrections_reserve_aux_amorces_verification() -> None:
             revision="<rev>",
             ligne=1,
         )
-
-
-def test_observation_du_juge_filtree() -> None:
-    textes = ["<cible> Vous devez <x>.", "<source>"]
-    assert filtrer_motif("Manque « Vous devez » et <source>.", textes) == (
-        "Manque « Vous devez » et <source>."
-    )
-    assert filtrer_motif('Écrire « autre chose » ou "encore" <ici>.', textes) == "Écrire ou ."
-    assert len(filtrer_motif("a" * 500, textes)) == 300
 
 
 # --- Phrases fixes : un code, une phrase ------------------------------------------------------
@@ -407,3 +404,56 @@ def test_completer_depuis_un_run_verifie_avec_juge(monde: Any, tmp_path: Path) -
         verificateur=verificateur(),
     )
     assert sorted(b["tache"] for b in complete.run.lire_jsonl("brut.jsonl")) == ["CO", "LC"]
+
+
+def test_v17_regenere_les_refusees_d_un_run_essais_un_sans_repayer(monde: Any) -> None:
+    """Revue O6b : procédure v17. Les Tâches vérifiées sont toutes dans `--taches` ; une
+    session refusée par un run source à un essai est rejouée (essai 1 relu du journal, sans
+    appel), régénérée (essai 2), et les autres Tâches sont recopiées sans appel."""
+    co = pub(monde, "CO", "texte", ligne=2)
+    lc = pub(monde, "LC", "texte", texte=SOURCE)
+    parent = monde.ecrire_seed([lc, co])
+    monde.faux.reponses = [{"texte": REFUSEE}, {"texte": "<co-factice>"}]
+    source = monde.lancer({"LC": 1, "CO": 1}, seed=parent, verificateur=verificateur(None, 1))
+    [ecartee] = source.run.lire_jsonl("ecartees.jsonl")
+    assert ecartee["tache"] == "LC" and ecartee["essais"] == 1
+    partiel = monde.ecrire_seed([lc, co])
+    appels = len(monde.faux.corps)
+    resultat = lancer_lc(
+        monde,
+        [BONNE],
+        verificateur(),
+        seed=partiel,
+        taches=["LC"],
+        completer_depuis=source.run.run_id,
+    )
+    assert resultat.statut == "complet"
+    assert len(monde.faux.corps) == appels + 1  # la seule correction est payée
+    [ligne] = resultat.run.lire_jsonl("verification.jsonl")
+    [avant] = source.run.lire_jsonl("verification.jsonl")
+    assert [e["refus_par"] for e in ligne["essais"]] == ["tests", None]
+    assert ligne["essais"][0]["appel_ids"] == avant["essais"][0]["appel_ids"]
+    assert sorted(b["tache"] for b in resultat.run.lire_jsonl("brut.jsonl")) == ["CO", "LC"]
+
+
+def test_completer_depuis_un_autre_seed_exige_le_meme_generateur(monde: Any) -> None:
+    """Revue O6b : un run d'un autre seed d'un autre modèle du Générateur ne complète pas."""
+    co = pub(monde, "CO", "texte", ligne=2)
+    parent = monde.ecrire_seed([pub(monde, "LC", "texte", texte=SOURCE), co])
+    monde.faux.reponses = [{"texte": "<co-factice>"}]
+    source = monde.lancer({"CO": 1}, seed=parent)
+    partiel = monde.ecrire_seed([pub(monde, "LC", "texte", ligne=3, texte=f"{SOURCE} <v17>"), co])
+    monde.modele_generateur = "mistral-large-4"
+    appels = len(monde.faux.corps)
+    with pytest.raises(
+        ManifesteInvalide, match="Générateur .mistral-large-latest., .mistral-large-4. attendu"
+    ):
+        lancer_lc(
+            monde,
+            [],
+            verificateur(),
+            seed=partiel,
+            taches=["LC"],
+            completer_depuis=source.run.run_id,
+        )
+    assert len(monde.faux.corps) == appels

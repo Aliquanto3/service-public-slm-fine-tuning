@@ -34,4 +34,4 @@ Une réponse précédente à cette demande a été refusée par les contrôles d
 
 - transcription : transcription de la réunion, réponse Mistral journalisée du gabarit transcription-cr.
 - plafond_mots_tache : plafond de mots de la réponse pour la tâche du gabarit, lu dans la table generateur.plafonds_mots de config/donnees.toml (consigne de longueur, jamais une amorce).
-- corrections : points à corriger, rendus par le Générateur depuis les motifs de refus structurés (phrases fixes de corrections.md, passages vérifiés de la réponse refusée ou de la source, observation filtrée du juge de données) ; jamais une amorce du seed.
+- corrections : points à corriger, rendus par le Générateur depuis les motifs de refus structurés (phrases fixes de corrections.md, passages de la réponse refusée ou de la source, sous-chaînes exactes) ; aucun texte libre du juge de données ; jamais une amorce du seed.

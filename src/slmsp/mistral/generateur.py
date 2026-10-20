@@ -29,9 +29,10 @@ Extension de la story O6b (régénération, toujours sans texte libre) : l'empla
 créée par `amorce_corrections(session_id, tache, essai, motifs, appel_refuse=…,
 amorce_ids=…)`. Le Générateur **re-rend lui-même** le bloc depuis des motifs structurés
 (`MotifCorrection`) : la phrase fixe de chaque code (`corrections.md`, validé par
-`core.gabarits`), les extraits qui sont des sous-chaînes de la réponse refusée journalisée
-ou des amorces de la session, et l'observation du juge de données dont tout segment cité
-absent de ces textes est retiré. Aucune chaîne de l'appelant n'entre telle quelle ; une
+`core.gabarits`) et les extraits qui sont des sous-chaînes exactes de la réponse refusée
+journalisée ou des amorces de la session. Aucun texte libre d'un contrôle ou du juge de
+données n'entre dans la requête (revue O6b, D1) ; aucune chaîne de l'appelant n'entre
+telle quelle ; une
 amorce `verification` lue dans un seed est refusée.
 
 La requête vaut `[{"role": "user", "content": consigne_rendue}] + messages_precedents` :
@@ -128,15 +129,9 @@ GABARITS_CORRECTION: Final[Mapping[str, str]] = {
 GABARIT_PHRASES_CORRECTIONS: Final = "corrections"
 """Fichier des phrases fixes de l'outillage, une par code de motif (`corrections.md`)."""
 LIBELLE_EXTRAITS: Final = "libelle_extraits"
-LIBELLE_MOTIF: Final = "libelle_motif"
-PREFIXE_JUGE: Final = "juge_"
-"""Codes des critères du juge de données : seuls à porter une observation (`motif`)."""
 ESSAIS_CORRECTION: Final = (2, 3)
 EXTRAITS_MAX: Final = 5
 LONGUEUR_EXTRAIT_MAX: Final = 200
-LONGUEUR_MOTIF_MAX: Final = 300
-_RE_CITE = re.compile(r"«([^»]*)»|\"([^\"]*)\"|“([^”]*)”|<([^<>]*)>|‹([^›]*)›")
-"""Segments cités d'une observation du juge (guillemets ou chevrons)."""
 
 _RE_GABARIT_ID = re.compile(r"[a-z0-9-]+")
 _RE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -150,29 +145,16 @@ class MotifCorrection:
     """Motif de refus structuré transmis à `Generateur.amorce_corrections` (story O6b).
 
     `code` choisit une phrase fixe de `corrections.md` (code inconnu : refus) ; `extraits`
-    ne sont rendus que s'ils sont des sous-chaînes de la réponse refusée ou des amorces de la
-    session ; `motif` (observation du juge, codes `juge_*` seulement) perd tout segment cité
-    absent de ces textes. Aucun de ces champs n'est recopié tel quel dans la requête."""
+    ne sont rendus que s'ils sont des sous-chaînes exactes de la réponse refusée ou des
+    amorces de la session. Aucun texte libre d'un contrôle ou du juge (son `motif`) n'entre
+    dans la requête (D1, revue O6b) : il reste consigné dans `verification.jsonl`."""
 
     code: str
     extraits: tuple[str, ...] = ()
-    motif: str = ""
 
 
 def _present(segment: str, textes: Sequence[str]) -> bool:
     return bool(segment) and any(segment in texte for texte in textes)
-
-
-def filtrer_motif(motif: str, textes: Sequence[str]) -> str:
-    """Observation du juge sans ses segments cités absents de `textes` (réécriture glissée
-    par le juge), espaces normalisés, tronquée à `LONGUEUR_MOTIF_MAX` caractères."""
-
-    def garder(trouve: re.Match[str]) -> str:
-        cite = next(g for g in trouve.groups() if g is not None).strip()
-        return trouve.group(0) if _present(cite, textes) else ""
-
-    filtre = " ".join(_RE_CITE.sub(garder, motif).split())
-    return filtre[:LONGUEUR_MOTIF_MAX].strip()
 
 
 class PrealableNonSatisfait(SlmspError):
@@ -792,8 +774,8 @@ class Generateur:
                 or gabarit.front_matter.get("tache") != "verification"
             ):
                 raise GabaritInvalide(f"{chemin.name} : id ou tâche inattendus")
-            if not {LIBELLE_EXTRAITS, LIBELLE_MOTIF} <= set(gabarit.emplacements):
-                raise GabaritInvalide(f"{chemin.name} : libellés des extraits ou du motif absents")
+            if LIBELLE_EXTRAITS not in gabarit.emplacements:
+                raise GabaritInvalide(f"{chemin.name} : libellé des extraits absent")
             self._phrases = dict(gabarit.emplacements)
         return dict(self._phrases)
 
@@ -845,27 +827,21 @@ class Generateur:
         for motif in motifs:
             if not isinstance(motif, MotifCorrection):
                 raise ProvenanceInvalide("corrections : MotifCorrection attendu")
-            if motif.code in (LIBELLE_EXTRAITS, LIBELLE_MOTIF) or motif.code not in phrases:
+            if motif.code == LIBELLE_EXTRAITS or motif.code not in phrases:
                 raise ProvenanceInvalide(f"corrections : code {motif.code!r} sans phrase fixe")
             lignes.append(f"- {phrases[motif.code]}")
             extraits: list[str] = []
             for extrait in motif.extraits:
                 if not isinstance(extrait, str):
                     continue
-                extrait = extrait[:LONGUEUR_EXTRAIT_MAX].strip()
-                rendu = " ".join(extrait.split())
-                if _present(extrait, textes) and rendu not in extraits:
-                    extraits.append(rendu)
+                # Sous-chaîne exacte, d'une ligne, bornée (aucun texte libre du juge).
+                rendu = extrait[:LONGUEUR_EXTRAIT_MAX].strip()
+                if "\n" in rendu or not _present(rendu, textes) or rendu in extraits:
+                    continue
+                extraits.append(rendu)
             if extraits:
                 cites = " ; ".join(f"« {e} »" for e in extraits[:EXTRAITS_MAX])
                 lignes.append(f"  {phrases[LIBELLE_EXTRAITS]} : {cites}")
-            observation = (
-                filtrer_motif(motif.motif, textes)
-                if motif.code.startswith(PREFIXE_JUGE) and isinstance(motif.motif, str)
-                else ""
-            )
-            if observation:
-                lignes.append(f"  {phrases[LIBELLE_MOTIF]} : {observation}")
         texte = "\n".join(lignes)
         empreinte = sha256_hex(texte)
         try:

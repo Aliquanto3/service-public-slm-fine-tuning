@@ -396,6 +396,10 @@ class _Reprises:
     verifiee: bool = False
     """Run source créé `--verifiee` avec le juge : ses sessions CR, LC, CT retenues ont passé
     contrôles et juge, et peuvent compléter un run vérifié (story O6b)."""
+    autre_seed: bool = False
+    """Run source d'un autre seed (seed partiel recopié, story O6b)."""
+    modele_generateur: str | None = None
+    """Modèle demandé du Générateur du run source."""
 
 
 def _exiger_memes_amorces(
@@ -477,7 +481,31 @@ def _reprises(source_id: str, seed_run_id: str, taches: Collection[str], racine:
         index_version=source.manifeste.config.get("index_version"),
         non_closes=non_closes,
         verifiee=isinstance(verification, dict) and not verification.get("sans_juge", True),
+        autre_seed=seed_source != seed_run_id,
+        modele_generateur=source.manifeste.config.get("modele_generateur"),
     )
+
+
+def _exiger_meme_generation(
+    reprises: _Reprises, modele: str, gabarits: Mapping[str, Sequence[GabaritValide]]
+) -> None:
+    """Revue O6b : un run d'un autre seed ne complète celui-ci que s'il a le même modèle du
+    Générateur et que ses sessions reprises ont les gabarits courants (identifiant, version,
+    SHA) ; sinon `ManifesteInvalide`."""
+    if not reprises.autre_seed:
+        return
+    if reprises.modele_generateur != modele:
+        raise ManifesteInvalide(
+            f"run {reprises.run_id} : Générateur {reprises.modele_generateur!r}, {modele!r} "
+            "attendu pour compléter depuis un autre seed"
+        )
+    for session in reprises.sessions:
+        courants = [(g.id, g.version, g.sha256) for g in gabarits[session.tache]]
+        if [(r.id, r.version, r.sha256) for r in session.gabarits] != courants:
+            raise ManifesteInvalide(
+                f"run {reprises.run_id} : gabarits de la Tâche {session.tache} différents des "
+                "gabarits courants (complément depuis un autre seed refusé)"
+            )
 
 
 def _gabarits(generateur: Generateur) -> dict[str, list[GabaritValide]]:
@@ -789,6 +817,8 @@ def lancer_generation(
             if completer_depuis is None
             else _reprises(completer_depuis, seed_run_id, taches or (), racine)
         )
+        if reprises is not None:
+            _exiger_meme_generation(reprises, modele, gabarits)
         if verificateur is not None and reprises is not None and not reprises.verifiee:
             # Revue O6a : une session CR, LC, CT recopiée d'un run source non vérifié (ou
             # vérifié sans juge) n'est jamais vérifiée.

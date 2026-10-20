@@ -415,12 +415,9 @@ class Verificateur:
             return Regeneration(
                 brut,
                 len(essais) + 1,
-                tuple(
-                    MotifCorrection(
-                        m.code, m.extraits, m.message if m.code.startswith("juge_") else ""
-                    )
-                    for m in bloquants
-                ),
+                # Code et extraits seulement : le `message` (texte libre du juge ou d'un
+                # contrôle) reste dans verification.jsonl, jamais dans la requête (D1).
+                tuple(MotifCorrection(m.code, m.extraits) for m in bloquants),
                 essais,
             )
         return self._clore_session(brut, essais, motifs)
