@@ -5,13 +5,19 @@ texte ; vide sans renvoi ni passage pertinent), `Avertissement(avis-juridique)`,
 `Fin` avec `urls_inventees`. Sans passage au-dessus du seuil, le prompt le dit
 (`AUCUN_PASSAGE`) et ce n'est pas une erreur. Les passages sont bornés au contexte du Modèle
 par `harness.budget.borner_passages` (correctif F2).
+
+Abstention (story 16.8, `[q_abstention] actif`) : un appel de vérification précède la
+réponse (`harness.abstention`) et son verdict est émis (`VerificationPassages`). Sur `oui`
+ou `illisible`, le flux ci-dessus suit, inchangé ; sur `non`, la réponse est le texte fixe
+d'abstention, sans `Sources`, puis l'avertissement et `Fin`. Désactivée, Q est inchangée.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
-from slmsp.core.evenements import Evenement, Sources
+from slmsp.core.evenements import Evenement, Fin, Jeton, Sources
+from slmsp.harness.abstention import textes_defaut, verifier_passages
 from slmsp.harness.budget import borner_passages
 from slmsp.harness.citations import sources_citees, urls_inventees
 from slmsp.harness.dedoublonnage import dedoublonner_prefixes
@@ -34,6 +40,19 @@ def traiter(ctx: ContexteTache) -> Iterator[Evenement]:
         ),
         lambda liste: ctx.messages_pour(construire_messages(ctx.tache, question, liste)),
     )
+    if ctx.config.q_abstention.actif:
+        textes = textes_defaut()
+        verdict, fin_verification = verifier_passages(ctx, question, passages, textes)
+        yield verdict
+        if verdict.abstention:
+            yield Jeton(texte=textes.reponse)
+            yield Sources(sources=[])
+            alerte = avertissement(ctx.tache)
+            if alerte is not None:
+                yield alerte
+            usage = fin_verification.usage if fin_verification is not None else None
+            yield Fin(raison="terminee", usage=usage)
+            return
     messages = ctx.messages_pour(construire_messages(ctx.tache, question, passages))
     texte, fin = yield from diffuser(ctx, messages)
     yield Sources(sources=sources_citees(texte, passages))

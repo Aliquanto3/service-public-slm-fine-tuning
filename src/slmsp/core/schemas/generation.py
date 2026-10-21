@@ -53,6 +53,11 @@ class Generation(SchemaBase):
     `None` pour une ligne écrite avant ce champ (report W2) ; une sortie tronquée garde le
     statut `ok`. Hors de `sortie_canonique`, il n'entre pas dans la clé du cache des verdicts."""
 
+    verdict_passages: Literal["oui", "non", "illisible"] | None = None
+    """Verdict de la vérification des passages de Q (story 16.8), recopié de l'évènement
+    `verification-passages` de la trace ; `None` sans vérification (abstention désactivée,
+    autre Tâche, ligne antérieure). Hors de `sortie_canonique`, hors de la clé du cache."""
+
     @field_validator("trace")
     @classmethod
     def _evenements_valides(cls, trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
