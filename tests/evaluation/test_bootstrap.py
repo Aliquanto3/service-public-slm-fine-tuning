@@ -5,6 +5,7 @@ Jeu v1.0 copié (`depot_eval`), juges factices : les verdicts sont des chaînes 
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 from typing import Any
 
@@ -229,3 +230,118 @@ def test_items_exclus_retires_avant_tirage(monkeypatch: pytest.MonkeyPatch) -> N
     assert resultat.items_communs == {"Q": 4}
     assert any("4 items communs" in w for w in resultat.avertissements)
     assert resultat.observes[0]["Q"] == 25.0  # Q-001, Q-003, Q-004, Q-005 : un seul pair
+
+
+# --- Story 16.5 : paires regroupées (jeux dev1 + dev2), sur runs factices ---
+
+
+class _ItemCopiable(_Item):
+    def model_copy(self, *, update: dict[str, Any]) -> _ItemCopiable:
+        return _ItemCopiable(update["id"], self.code)
+
+
+def _paire(jeu: str, n: int, **options: Any) -> tuple[bootstrap.RunCharge, bootstrap.RunCharge]:
+    grille = options.pop("grille", None)
+
+    def run(nom: str) -> _RunFactice:
+        items = [_ItemCopiable(f"Q-{k:03d}", "Q") for k in range(n)]
+        r = _RunFactice(f"{nom}_{jeu}", items, jeu=jeu, **options)  # type: ignore[arg-type]
+        r.generations = r.controles = r.principal = r.second = {}
+        r.grille_sha256 = grille
+        return r
+
+    return run("a"), run("b")
+
+
+def _fusion_factice(runs: Any, prefixes: Any) -> _RunFactice:
+    items = [
+        _ItemCopiable(p + i.id, i.code)
+        for r, p in zip(runs, prefixes, strict=True)
+        for i in r.items
+    ]
+    return _RunFactice("fusion", items, jeu=runs[0].scores.jeu_version)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def _factices(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bootstrap, "verifier_recalcul", lambda run: None)
+    monkeypatch.setattr(bootstrap, "items_non_notes", lambda run: set())
+    monkeypatch.setattr(bootstrap, "_fusionner", _fusion_factice)
+
+
+@pytest.mark.usefixtures("_factices")
+def test_regroupe_union_des_items_et_rapport_cote_a_cote() -> None:
+    """Qualité regroupée = score sur l'union (pondéré par les items), pas la moyenne des jeux."""
+    groupe = bootstrap.comparer_paires([_paire("dev1", 2), _paire("dev2", 6)], tirages=20)
+    assert groupe.regroupe.items_communs == {"Q": 8}
+    assert [r.items_communs for r in groupe.paires] == [{"Q": 2}, {"Q": 6}]
+    # ids pairs : dev1 (Q-000, Q-001) 50 %, dev2 (Q-000..Q-005) 50 % ; union 50 %
+    assert groupe.regroupe.observes[0]["Q"] == 100 * 4 / 8
+    texte = bootstrap.tableau_markdown_groupe(groupe)
+    assert "| Tâche | dev1 (paire 1) | dev2 (paire 2) | Regroupé |" in texte
+    assert "## Regroupé" in texte
+
+
+def test_tirage_stratifie_reste_dans_son_jeu() -> None:
+    rng = random.Random(3)
+    strates = {"a": "1", "b": "1", "c": "2", "d": "2", "e": "2"}
+    for _ in range(50):
+        tire = bootstrap._tirer_par_strate(rng, ["a", "b", "c", "d", "e"], strates)
+        assert len(tire) == 5
+        assert {strates[i] for i in tire[:2]} == {"1"}
+        assert {strates[i] for i in tire[2:]} == {"2"}
+
+
+@pytest.mark.usefixtures("_factices")
+@pytest.mark.parametrize(
+    ("options", "motif"),
+    [
+        ({"juge": "glm"}, "juges principaux"),
+        ({"grille": "g" * 64}, "grilles du juge différentes"),
+    ],
+)
+def test_regroupe_refuse_juges_ou_grilles_differents(options: dict[str, str], motif: str) -> None:
+    with pytest.raises(ValueError, match=motif):
+        bootstrap.comparer_paires(
+            [
+                _paire("dev1", 4, grille="h" * 64),
+                _paire("dev2", 4, **({"grille": "h" * 64} | options)),
+            ],
+            tirages=5,
+        )
+
+
+@pytest.mark.usefixtures("_factices")
+def test_regroupe_refuse_harnais_differents_dans_une_paire() -> None:
+    a, _b = _paire("dev1", 4)
+    _a2, b2 = _paire("dev1", 4, version_harnais=2)
+    with pytest.raises(ValueError, match="versions de harnais"):
+        bootstrap.comparer_paires([(a, b2), _paire("dev2", 4)], tirages=5)
+
+
+@pytest.mark.usefixtures("_factices")
+def test_une_seule_paire_refusee_par_le_regroupement() -> None:
+    with pytest.raises(ValueError, match="deux paires"):
+        bootstrap.comparer_paires([_paire("dev1", 4)], tirages=5)
+
+
+def test_cli_paire_unique_equivaut_a_runs(notations: tuple[Path, str, str], capsys: Any) -> None:
+    depot, a, b = notations
+    base = ["--bootstrap", "20", "--racine", str(depot)]
+    assert main(["eval", "comparer", "--runs", a, b, *base]) == int(CodeSortie.SUCCES)
+    avec_runs = capsys.readouterr().out
+    assert main(["eval", "comparer", "--paire", a, b, *base]) == int(CodeSortie.SUCCES)
+    assert capsys.readouterr().out == avec_runs
+
+
+def test_cli_paire_repetee_donne_l_ecart_d_une_paire(
+    notations: tuple[Path, str, str], capsys: Any
+) -> None:
+    depot, a, b = notations
+    base = ["--bootstrap", "20", "--racine", str(depot)]
+    assert main(["eval", "comparer", "--paire", a, b, "--paire", a, b, *base]) == int(
+        CodeSortie.SUCCES
+    )
+    sortie = capsys.readouterr().out
+    assert "Comparaison sur jeux regroupés" in sortie and "## Regroupé" in sortie
+    assert main(["eval", "comparer", "--runs", a, "--paire", a, b, *base]) == int(CodeSortie.USAGE)
