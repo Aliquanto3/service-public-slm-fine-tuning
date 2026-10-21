@@ -23,6 +23,19 @@ Chaque méthode rend `{"ok": true, ...}` ou lève ; le pont convertit l'exceptio
   vaut `null` (l'interface l'affiche proprement). Fichiers relus à chaque appel : une Liste blanche
   modifiée sans recompilation apparaît à la relance.
 
+Modèle externe (story 17.4), appliqué au démarrage suivant :
+
+- `modele_externe()` -> `{"ok": true, "reglage": {actif, url_base, modele,
+  parametres_supplementaires}, "cle_enregistree": bool, "actif_en_cours": hôte | null}`. La clé
+  n'est jamais renvoyée.
+- `ecrire("modele_externe", {actif, url_base, modele, parametres_supplementaires})` : URL HTTPS
+  seulement, sans identifiants ; sinon `reglage-invalide` (message court).
+- `enregistrer_cle(cle)` (chiffrée par DPAPI, fichier dédié) et `effacer_cle()` -> `{"ok": true,
+  "cle_enregistree": bool}`.
+- `tester_modele_externe(valeurs)` -> `{"ok": true, "reussi": bool, "latence_ms" | "motif",
+  "hote"}` : une requête de 1 token avec les valeurs du formulaire (`cle` du champ, sinon la clé
+  enregistrée), sans relancer l'application. Motif : code court, jamais un corps de réponse.
+
 Les libellés des mentions sont des propositions, à valider par Anaël.
 """
 
@@ -39,7 +52,11 @@ from slmsp.app.pont.erreurs import NonImplementee
 from slmsp.core.erreurs import SlmspError
 
 if TYPE_CHECKING:
+    from slmsp.app.cle_externe import CoffreCle
     from slmsp.app.stockage import Stockage
+
+TesterExterne = Callable[[dict[str, Any], Any], dict[str, Any]]
+"""`(reglage validé, clé SecretStr | None)` -> résultat de `modele_externe.tester_connexion`."""
 
 LOGGER: Final = logging.getLogger("slmsp.app.pont.reglages")
 CRANS_TAILLE: Final = (100, 112, 125, 137, 150)
@@ -47,7 +64,18 @@ RESSOURCES: Final = Path(__file__).resolve().parents[1] / "ressources"
 FICHIER_LICENCES: Final = "licences-tierces.json"
 FICHIER_EMPREINTE: Final = "empreinte-application.txt"  # produit au build (12.12), optionnel
 METHODES: Final = frozenset(
-    {"lire", "ecrire", "effacer_historique", "a_propos", "langues_traduction", "modeles"}
+    {
+        "lire",
+        "ecrire",
+        "effacer_historique",
+        "a_propos",
+        "langues_traduction",
+        "modeles",
+        "modele_externe",
+        "enregistrer_cle",
+        "effacer_cle",
+        "tester_modele_externe",
+    }
 )
 CODE_INVALIDE: Final = "reglage-invalide"
 
@@ -108,8 +136,15 @@ class PontReglages:
         version: Callable[[], str | None] | None = None,
         apres_effacement: Callable[[], None] | None = None,
         modele_actif: str | None = None,
+        *,
+        coffre: CoffreCle | None = None,
+        tester: TesterExterne | None = None,
+        modele_externe: dict[str, Any] | None = None,
     ) -> None:
         self._modele_actif = modele_actif
+        self._coffre = coffre
+        self._tester = tester
+        self._externe_en_cours = modele_externe  # {"hote", "modele"} si actif au démarrage
         self._apres_effacement = apres_effacement
         self._stockage = stockage
         self._racine = racine
@@ -135,6 +170,8 @@ class PontReglages:
         stock = self._stock()
         if cle == "modele":
             return self._choisir_modele(valeur)
+        if cle == "modele_externe":
+            return self._ecrire_externe(valeur)
         if cle != "taille_texte" or not _est_cran(valeur):
             return {
                 "ok": False,
@@ -156,6 +193,74 @@ class PontReglages:
             }
         self._stock().ecrire_reglage("modele", valeur)
         return {"ok": True}
+
+    # -- Modèle externe (story 17.4) ----------------------------------------------------
+
+    @staticmethod
+    def _refus(message: str) -> dict[str, Any]:
+        return {"ok": False, "erreur": {"code": CODE_INVALIDE, "message": message}}
+
+    def _ecrire_externe(self, valeur: Any) -> dict[str, Any]:
+        from slmsp.app.modele_externe import CLE_REGLAGE, valider_reglage
+
+        try:
+            reglage = valider_reglage(valeur)
+        except ValueError as exc:
+            return self._refus(f"Modèle externe : {exc}.")
+        self._stock().ecrire_reglage(CLE_REGLAGE, reglage)
+        return {"ok": True}
+
+    def _cle_enregistree(self) -> bool:
+        return self._coffre is not None and self._coffre.presente()
+
+    def modele_externe(self) -> dict[str, Any]:
+        from slmsp.app.modele_externe import lire_reglage
+
+        en_cours = self._externe_en_cours
+        return {
+            "ok": True,
+            "reglage": lire_reglage(self._stock()),
+            "cle_enregistree": self._cle_enregistree(),
+            "actif_en_cours": en_cours["hote"] if en_cours else None,
+        }
+
+    def enregistrer_cle(self, cle: Any) -> dict[str, Any]:
+        if self._coffre is None:
+            raise NonImplementee("reglages : coffre de clé indisponible")
+        try:
+            self._coffre.enregistrer(cle)
+        except ValueError:
+            return self._refus("Clé invalide.")
+        except OSError as exc:
+            LOGGER.error("clé du modèle externe non enregistrée : %s", type(exc).__name__)
+            return self._refus("La clé n'a pas pu être enregistrée.")
+        return {"ok": True, "cle_enregistree": self._cle_enregistree()}
+
+    def effacer_cle(self) -> dict[str, Any]:
+        if self._coffre is not None:
+            self._coffre.effacer()
+        return {"ok": True, "cle_enregistree": self._cle_enregistree()}
+
+    def tester_modele_externe(self, valeurs: Any) -> dict[str, Any]:
+        from pydantic import SecretStr
+
+        from slmsp.app.modele_externe import valider_reglage
+
+        if self._tester is None:
+            raise NonImplementee("reglages : test du modèle externe indisponible")
+        if not isinstance(valeurs, dict):
+            return self._refus("Modèle externe : objet attendu.")
+        valeurs = dict(valeurs)
+        saisie = valeurs.pop("cle", None)
+        try:
+            reglage = valider_reglage({**valeurs, "actif": True})
+        except ValueError as exc:
+            return self._refus(f"Modèle externe : {exc}.")
+        if isinstance(saisie, str) and saisie.strip():
+            cle: SecretStr | None = SecretStr(saisie.strip())
+        else:
+            cle = self._coffre.lire() if self._coffre is not None else None
+        return {"ok": True, **self._tester(reglage, cle)}
 
     def modeles(self) -> dict[str, Any]:
         from slmsp.app.modele_actif import resoudre_modele_actif
@@ -188,6 +293,7 @@ class PontReglages:
             "ok": True,
             "application": {"version": self._version(), "empreinte": self._empreinte()},
             "modele": self._modele(),
+            "modele_externe": dict(self._externe_en_cours) if self._externe_en_cours else None,
             "index": self._index(),
             "liste_blanche": self._liste_blanche(),
             "licences": self._licences(),

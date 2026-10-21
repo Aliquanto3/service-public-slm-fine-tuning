@@ -102,6 +102,9 @@ class PontRetours:
             sources=sources,
             pouce=pouce,  # type: ignore[arg-type]
             commentaire=texte if pouce == "bas" and texte else None,
+            modele_repondant=modele
+            if isinstance(modele := note.get("modele_repondant"), str)
+            else None,
         )
         self._export = None  # l'aperçu relu ne contient pas ce Retour
         return {"ok": True}
