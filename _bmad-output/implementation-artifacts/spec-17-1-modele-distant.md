@@ -68,3 +68,14 @@ Décisions prises seul (simples, réversibles) :
 - Fiche `mistral-small-4` : `quantification = "unknown"` et contextes (262144, 131072) posés sans relevé : **à vérifier sur l'essai réel**.
 
 Points à vérifier sur l'essai réel (orchestrateur) : nom du paramètre `reasoning` (`corps_reasoning`, `{"enabled": false}`) ; présence de `provider` et forme exacte de `model` dans les morceaux SSE ; valeur `quantizations` pour l'hébergeur Mistral ; refus éventuel de `require_parameters` avec `seed`.
+
+## Revue
+Revue du 2026-10-21 (Opus, avec la liste du second avis), branche rebasée sur main 7e8f564.
+- MEDIUM, corrigé : morceau SSE mal formé (`delta`, fragment `tool_calls`, `function` non objet, `index` non entier) levait `AttributeError` hors d'`ErreurDistante`, réservation ouverte et coût absent du relevé. Lecture du flux protégée, contrôles `isinstance`, item en erreur `flux_invalide` réglé au coût réel ou au pire cas ; test `test_morceau_sse_mal_forme`.
+- MEDIUM, corrigé (passe propre) : lecture abandonnée (générateur fermé par le consommateur, interruption) laissait la réservation ouverte ; réglée au pire cas, relevé `abandon` ; test `test_lecture_abandonnee_reglee_au_pire_cas`.
+- LOW, corrigé : `Retry-After` non plafonné, désormais `min(attente, 60 s)` ; test `test_retry_after_plafonne`.
+- LOW, corrigé : `BaseException` à l'ouverture du flux sans relevé ; relevé écrit avant de relancer, et `_boucle` écrit dans `appels-distants.jsonl` les relevés de l'item en cours quand le run s'interrompt (coût repris par `_cout_deja`).
+- LOW, corrigé (passe propre) : échec de lecture du corps d'une réponse non 200 laissait la réservation ouverte ; réglée avant la lecture, lecture protégée.
+- LOW, rejeté : `reasoning: {"enabled": false}` non vérifié ; isolé dans `corps_reasoning`, à confirmer par l'orchestrateur sur l'essai réel.
+- LOW, rejeté : fiche lue sous `racine_projet()` et non sous `--racine` ; même convention que les fiches locales (`config/modeles`) et que `_entrees` : la configuration vient du projet, `--racine` porte les données et les runs.
+- Passe propre sans autre constat : garde réseau (`sans_reseau` admet le seul hôte du fournisseur et ses adresses résolues ; profil `eval-distant` POST sur le chemin exact), budget et reprise, chemin local inchangé, `notation.py` (dernière ligne fait foi, sans effet en local), clé jamais journalisée, D1 respecté (textes factices seulement).

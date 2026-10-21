@@ -282,17 +282,21 @@ class ClientDistant:
                 cout = self._regler(reservation, _ZERO if isinstance(exc, SlmspError) else None)
                 if isinstance(exc, HoteBloque):
                     raise self._fatale(exc) from None
+                self._releve(None, None, None, None, cout, None, relances, "transport")
                 if not isinstance(exc, Exception):
                     raise
-                self._releve(None, None, None, None, cout, None, relances, "transport")
                 raise self._item(
                     "transport", f"échec sans réponse HTTP ({type(exc).__name__})"
                 ) from None
             try:
                 if reponse.status_code != 200:
-                    reponse.read()
                     statut = int(reponse.status_code)
                     self._regler(reservation, _ZERO)  # refus HTTP : rien n'est facturé
+                    try:
+                        reponse.read()
+                        extrait = reponse.text[:TAILLE_EXTRAIT]
+                    except Exception:
+                        extrait = "(corps illisible)"
                     valeur = reponse.headers.get("Retry-After")
                     if statut_transitoire(statut) and relances < RELANCES_MAX:
                         relances += 1
@@ -301,11 +305,11 @@ class ClientDistant:
                             attente = attente_exponentielle(
                                 relances, ATTENTE_BASE, ATTENTE_PLAFOND, self._alea
                             )
-                        self._dormir(attente)
+                        self._dormir(min(attente, ATTENTE_PLAFOND))
                         continue
                     code = f"http-{statut}"
                     self._releve(None, None, None, None, 0.0, None, relances, code)
-                    raise self._item(code, f"HTTP {statut} : {reponse.text[:TAILLE_EXTRAIT]}")
+                    raise self._item(code, f"HTTP {statut} : {extrait}")
                 yield from self._lire(reponse, reservation, debut, relances)
                 return
             finally:
@@ -334,71 +338,90 @@ class ClientDistant:
         hebergeur: str | None = None
         modele: str | None = None
         erreur: tuple[str, str] | None = None
-        for ligne in self._lignes(reponse):
-            if ligne is None:
-                coupe = True
-                break
-            if not ligne.startswith("data:"):
-                continue  # ligne vide ou commentaire SSE (`: OPENROUTER PROCESSING`)
-            donnees = ligne[5:].strip()
-            if donnees == "[DONE]":
-                termine = True
-                break
-            try:
-                morceau = json.loads(donnees)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(morceau, dict):
-                continue
-            if isinstance(morceau.get("usage"), dict):
-                usage = morceau["usage"]
-            if isinstance(morceau.get("provider"), str):
-                hebergeur = morceau["provider"]
-                if hebergeur != self.fiche.hebergeur:
-                    erreur = (
-                        "hebergeur_inattendu",
-                        f"hébergeur {hebergeur!r} au lieu de {self.fiche.hebergeur!r}",
-                    )
+        try:
+            for ligne in self._lignes(reponse):
+                if ligne is None:
+                    coupe = True
                     break
-            if isinstance(morceau.get("model"), str):
-                modele = morceau["model"]
-                if modele != self.fiche.modele_id:
-                    erreur = (
-                        "modele_inattendu",
-                        f"modèle {modele!r} au lieu de {self.fiche.modele_id!r}",
-                    )
+                if not ligne.startswith("data:"):
+                    continue  # ligne vide ou commentaire SSE (`: OPENROUTER PROCESSING`)
+                donnees = ligne[5:].strip()
+                if donnees == "[DONE]":
+                    termine = True
                     break
-            if "error" in morceau:
-                extrait = json.dumps(morceau["error"], ensure_ascii=False)[:TAILLE_EXTRAIT]
-                erreur = ("erreur_flux", f"erreur en flux : {extrait}")
-                break
-            for choix in morceau.get("choices") or []:
-                if not isinstance(choix, dict):
+                try:
+                    morceau = json.loads(donnees)
+                except json.JSONDecodeError:
                     continue
-                delta = choix.get("delta") or {}
-                if premier is None and (delta.get("reasoning") or delta.get("reasoning_content")):
-                    premier = self._horloge()  # raisonnement : compté, jamais émis
-                contenu = delta.get("content")
-                if isinstance(contenu, str) and contenu:
-                    if premier is None:
-                        premier = self._horloge()
-                    yield Jeton(texte=contenu)
-                for fragment in delta.get("tool_calls") or []:
-                    if premier is None:
-                        premier = self._horloge()
-                    index = fragment.get("index", 0)
-                    cumul = appels.setdefault(
-                        index, {"index": index, "id": None, "nom": "", "arguments": ""}
-                    )
-                    if fragment.get("id"):
-                        cumul["id"] = fragment["id"]
-                    fonction = fragment.get("function") or {}
-                    if fonction.get("name") and not cumul["nom"]:
-                        cumul["nom"] = fonction["name"]
-                    if isinstance(fonction.get("arguments"), str):
-                        cumul["arguments"] += fonction["arguments"]
-                if choix.get("finish_reason"):
-                    raison_finale = str(choix["finish_reason"])
+                if not isinstance(morceau, dict):
+                    continue
+                if isinstance(morceau.get("usage"), dict):
+                    usage = morceau["usage"]
+                if isinstance(morceau.get("provider"), str):
+                    hebergeur = morceau["provider"]
+                    if hebergeur != self.fiche.hebergeur:
+                        erreur = (
+                            "hebergeur_inattendu",
+                            f"hébergeur {hebergeur!r} au lieu de {self.fiche.hebergeur!r}",
+                        )
+                        break
+                if isinstance(morceau.get("model"), str):
+                    modele = morceau["model"]
+                    if modele != self.fiche.modele_id:
+                        erreur = (
+                            "modele_inattendu",
+                            f"modèle {modele!r} au lieu de {self.fiche.modele_id!r}",
+                        )
+                        break
+                if "error" in morceau:
+                    extrait = json.dumps(morceau["error"], ensure_ascii=False)[:TAILLE_EXTRAIT]
+                    erreur = ("erreur_flux", f"erreur en flux : {extrait}")
+                    break
+                for choix in morceau.get("choices") or []:
+                    if not isinstance(choix, dict):
+                        continue
+                    delta = choix.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        raise TypeError("delta non objet")
+                    if premier is None and (
+                        delta.get("reasoning") or delta.get("reasoning_content")
+                    ):
+                        premier = self._horloge()  # raisonnement : compté, jamais émis
+                    contenu = delta.get("content")
+                    if isinstance(contenu, str) and contenu:
+                        if premier is None:
+                            premier = self._horloge()
+                        yield Jeton(texte=contenu)
+                    for fragment in delta.get("tool_calls") or []:
+                        if premier is None:
+                            premier = self._horloge()
+                        if not isinstance(fragment, dict):
+                            raise TypeError("fragment tool_calls non objet")
+                        index = _entier(fragment.get("index", 0))
+                        if index is None:
+                            raise TypeError("index tool_calls non entier")
+                        cumul = appels.setdefault(
+                            index, {"index": index, "id": None, "nom": "", "arguments": ""}
+                        )
+                        if isinstance(fragment.get("id"), str) and fragment["id"]:
+                            cumul["id"] = fragment["id"]
+                        fonction = fragment.get("function") or {}
+                        if not isinstance(fonction, dict):
+                            raise TypeError("function non objet")
+                        nom = fonction.get("name")
+                        if isinstance(nom, str) and nom and not cumul["nom"]:
+                            cumul["nom"] = nom
+                        if isinstance(fonction.get("arguments"), str):
+                            cumul["arguments"] += fonction["arguments"]
+                    if choix.get("finish_reason"):
+                        raison_finale = str(choix["finish_reason"])
+        except Exception as exc:
+            erreur = ("flux_invalide", f"morceau SSE illisible ({type(exc).__name__} : {exc})")
+        except BaseException:
+            # Lecture abandonnée (consommateur fermé, interruption) : réglée au pire cas.
+            cout = self._regler(reservation, None)
+            self._releve(modele, hebergeur, raison_finale, usage, cout, None, relances, "abandon")
+            raise
         fin = self._horloge()
 
         if erreur is None:

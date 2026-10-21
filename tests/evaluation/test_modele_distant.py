@@ -375,6 +375,45 @@ def test_relances_epuisees(reg: RegistreBudget) -> None:
     assert len(reservations(reg)) == 4
 
 
+@pytest.mark.parametrize(
+    "delta",
+    [
+        "texte-nu",
+        {"tool_calls": ["fragment-non-objet"]},
+        {"tool_calls": [{"index": "zero", "function": {"name": "f"}}]},
+        {"tool_calls": [{"index": 0, "function": "non-objet"}]},
+    ],
+)
+def test_morceau_sse_mal_forme(reg: RegistreBudget, delta: Any) -> None:
+    lignes = sse()
+    morceau = {"model": MODELE_ID, "provider": HEBERGEUR, "choices": [{"delta": delta}]}
+    lignes.insert(2, f"data: {json.dumps(morceau)}")
+    llm = client(reg, FauxOpenRouter(lignes))
+    with pytest.raises(ErreurDistante) as erreur:
+        consommer(llm)
+    assert erreur.value.code == "flux_invalide"
+    assert llm.vider()[0][-1]["erreur"] == "flux_invalide"
+    (ligne,) = reservations(reg)
+    assert ligne["etat"] != "reservee"
+
+
+def test_retry_after_plafonne(reg: RegistreBudget) -> None:
+    attentes: list[float] = []
+    faux = FauxOpenRouter((429, {"Retry-After": "86400"}), sse())
+    consommer(client(reg, faux, dormir=attentes.append))
+    assert attentes == [60.0]
+
+
+def test_lecture_abandonnee_reglee_au_pire_cas(reg: RegistreBudget) -> None:
+    llm = client(reg, FauxOpenRouter(sse()))
+    flux = llm.generer([{"role": "user", "content": "<question-factice>"}])
+    assert isinstance(next(flux), Jeton)
+    flux.close()
+    (ligne,) = reservations(reg)
+    assert ligne["etat"] == "pire-cas"
+    assert llm.vider()[0][-1]["erreur"] == "abandon"
+
+
 def test_budget_epuise_fatal(tmp_path: Path) -> None:
     petit = registre(tmp_path / "petit", plafond=0.0001)
     faux = FauxOpenRouter()

@@ -260,12 +260,14 @@ def _boucle(
 ) -> RapportGeneration:
     """Traite les items absents de `deja`, puis inscrit le statut final."""
     rapport = RapportGeneration(run=run)
+    courant: str | None = None
     try:
         with sans_reseau(harnais.hotes_autorises, harnais.profil_reseau) as bloquees:
             for rang, item in enumerate(selection, start=1):
                 if item.id in deja:
                     rapport.sautes += 1
                     continue
+                courant = item.id
                 generation = generer_item(harnais, jeu, item, options)
                 if harnais.distant is not None:
                     generation = _suivi_distant(run, harnais.distant, generation)
@@ -286,6 +288,12 @@ def _boucle(
         rapport.statut = "partiel-erreur" if en_erreur else "complet"
         run.terminer(rapport.statut)
     except BaseException as exc:
+        if harnais.distant is not None and courant is not None:
+            # Interruption en cours d'item : les appels déjà réglés restent comptés à la
+            # reprise (`_cout_deja`).
+            releves, _ = harnais.distant.vider()
+            for releve in releves:
+                run.ajouter_jsonl(FICHIER_APPELS_DISTANTS, {"item_id": courant, **releve})
         if rapport.statut == "en_cours":
             rapport.statut = "interrompu"
             run.terminer("interrompu", motif=f"{type(exc).__name__} : {exc}"[:500])
