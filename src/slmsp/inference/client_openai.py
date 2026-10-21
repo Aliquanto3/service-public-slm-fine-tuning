@@ -28,6 +28,13 @@ from pydantic import SecretStr
 
 from slmsp.core.erreurs import HoteBloque, SlmspError
 from slmsp.core.evenements import AppelNonConforme, AppelOutil, Fin, Jeton
+from slmsp.inference.fournisseurs import (
+    HOTE_OPENROUTER,
+    PRESET_DEFAUT,
+    ajouts_requete,
+    corps_reasoning,
+    preset,
+)
 from slmsp.net.profils import analyser_url, est_adresse_ip
 from slmsp.net.relances import (
     DelaisAppel,
@@ -45,7 +52,6 @@ OPTIONS_TRANSMISES: Final = frozenset(
 OPTIONS_IGNOREES: Final = frozenset({"chat_template_kwargs"})
 """Options du chat template local, sans objet pour une API (jamais transmises : OVH refuse)."""
 MAX_TOKENS_DEFAUT: Final = 1024
-HOTE_OPENROUTER: Final = "openrouter.ai"
 DELAIS_EXTERNE: Final = DelaisAppel(connexion=10.0, lecture=60.0, total=300.0)
 CLES_INTERDITES: Final = frozenset({"model", "messages", "tools", "stream"})
 """Clés que `parametres_supplementaires` ne peut pas remplacer."""
@@ -53,11 +59,6 @@ TAILLE_MAX_PARAMETRES: Final = 2048
 
 MOTIFS: Final = frozenset({"delai", "connexion", "cle-absente", "hors-ligne", "reponse-invalide"})
 """Codes d'échec courts, plus `http-<statut>`."""
-
-
-def corps_reasoning() -> dict[str, Any]:
-    """Raisonnement désactivé, paramètre unifié d'OpenRouter (vérifié le 21/10 : 0 token)."""
-    return {"enabled": False}
 
 
 def entier(valeur: Any) -> int | None:
@@ -293,6 +294,7 @@ class ClientOpenAI:
         modele: str,
         cle: SecretStr | None,
         *,
+        preset_nom: str | None = None,
         parametres_supplementaires: Mapping[str, Any] | None = None,
         relances_max: int = 1,
         attente_plafond: float = 5.0,
@@ -305,7 +307,12 @@ class ClientOpenAI:
         self.hote = analyser_url(self.url_base).hote
         self.modele = modele
         self._cle = cle
+        if preset_nom is None:
+            preset_nom = "openrouter" if self.hote == HOTE_OPENROUTER else PRESET_DEFAUT
+        self.preset = preset(preset_nom)
         self.parametres = valider_parametres(dict(parametres_supplementaires or {}))
+        if self.parametres and not self.preset.parametres_libres:
+            raise ValueError("paramètres supplémentaires : preset generique seulement")
         self.relances_max = relances_max
         self.attente_plafond = attente_plafond
         self._dormir = dormir
@@ -315,8 +322,8 @@ class ClientOpenAI:
 
     @property
     def identifiant(self) -> str:
-        """`externe:<hôte>/<modèle>` (traçabilité de l'Historique)."""
-        return f"externe:{self.hote}/{self.modele}"
+        """`externe:<preset>/<modèle>` (traçabilité de l'Historique)."""
+        return f"externe:{self.preset.nom}/{self.modele}"
 
     def corps_generation(
         self,
@@ -338,14 +345,12 @@ class ClientOpenAI:
                 "stream": True,
             }
         )
-        corps.update({cle: v for cle, v in options.items() if cle in OPTIONS_TRANSMISES})
+        # Options, graine et ajouts du preset ; imposés après les paramètres supplémentaires :
+        # aucun ne lève le refus de collecte d'OpenRouter.
+        corps.update(ajouts_requete(self.preset, self.hote, options))
         corps.setdefault("max_tokens", MAX_TOKENS_DEFAUT)
         if tools:
             corps["tools"] = list(tools)
-        if self.hote == HOTE_OPENROUTER:
-            # Imposés : un paramètre supplémentaire ne lève pas le refus de collecte.
-            corps["provider"] = {"data_collection": "deny", "require_parameters": True}
-            corps["reasoning"] = corps_reasoning()
         return corps
 
     def compter_tokens(

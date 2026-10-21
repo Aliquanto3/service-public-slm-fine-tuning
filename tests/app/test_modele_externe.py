@@ -1,4 +1,5 @@
-"""Story 17.4 : réglage du modèle externe, clé chiffrée, profil réseau, pont et traçabilité.
+"""Story 17.4 : fournisseurs externes (réglage, clés chiffrées par entrée, profil réseau, pont,
+cascade au branchement) et traçabilité.
 
 Aucun appel réel ; chiffreur factice (DPAPI réelle : un aller-retour local sous Windows).
 Textes factices seulement (D1).
@@ -16,10 +17,10 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from slmsp.app.cle_externe import CoffreCle
+from slmsp.app.cle_externe import CoffreCle, CoffreCles
 from slmsp.app.export_retours import construire_export
 from slmsp.app.modele_externe import (
-    DEFAUT,
+    MAX_FOURNISSEURS,
     brancher_hybride,
     lire_reglage,
     valider_reglage,
@@ -40,6 +41,9 @@ from slmsp.net.journal import JournalMemoire
 from slmsp.net.profils import evaluer
 
 CLE = "<cle-factice-secrete>"
+OPENROUTER = {"id": "a1", "preset": "openrouter", "actif": True}
+MISTRAL = {"id": "b2", "preset": "mistral", "actif": True}
+OVH = {"id": "c3", "preset": "ovh", "actif": False}
 
 
 class ChiffreurFactice:
@@ -58,17 +62,26 @@ def stockage(tmp_path: Path) -> Stockage:
 
 
 @pytest.fixture
-def coffre(tmp_path: Path) -> CoffreCle:
-    return CoffreCle(tmp_path, ChiffreurFactice())
+def coffre(tmp_path: Path) -> CoffreCles:
+    return CoffreCles(tmp_path, ChiffreurFactice())
 
 
 # --- Réglage --------------------------------------------------------------------------------
 
 
-def test_reglage_par_defaut_inactif(stockage: Stockage) -> None:
-    assert lire_reglage(stockage) == DEFAUT
-    assert DEFAUT["actif"] is False
-    assert DEFAUT["url_base"] == "https://openrouter.ai/api/v1"
+def test_reglage_par_defaut_vide(stockage: Stockage) -> None:
+    assert lire_reglage(stockage) == []
+
+
+def test_preset_preremplit_url_et_modele() -> None:
+    entrees = valider_reglage([OPENROUTER, MISTRAL, OVH])
+    assert [(e["url_base"], e["modele"]) for e in entrees] == [
+        ("https://openrouter.ai/api/v1", "qwen/qwen3.6-27b"),
+        ("https://api.mistral.ai/v1", "mistral-small-latest"),
+        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "Qwen3.6-27B"),
+    ]
+    modifie = valider_reglage([{**OVH, "modele": "Mistral-Small-3.2-24B-Instruct-2506"}])
+    assert modifie[0]["modele"] == "Mistral-Small-3.2-24B-Instruct-2506"
 
 
 @pytest.mark.parametrize(
@@ -83,26 +96,47 @@ def test_reglage_par_defaut_inactif(stockage: Stockage) -> None:
 )
 def test_reglage_url_refusee(url: str) -> None:
     with pytest.raises(ValueError):
-        valider_reglage({**DEFAUT, "url_base": url})
+        valider_reglage([{**OPENROUTER, "url_base": url}])
 
 
-def test_parametres_supplementaires_valides() -> None:
-    assert valider_reglage({**DEFAUT, "parametres_supplementaires": {"reasoning_effort": "low"}})
+@pytest.mark.parametrize(
+    ("liste", "motif"),
+    [
+        ([OPENROUTER, MISTRAL, OVH, {**OVH, "id": "d4"}], "au plus"),
+        ([OPENROUTER, {**MISTRAL, "id": "a1"}], "double"),
+        ([{**OPENROUTER, "id": "../x"}], "identifiant"),
+        ([{**OPENROUTER, "preset": "openrouter-eu"}], "preset"),
+        ([{"id": "e5", "preset": "generique"}], "URL"),
+        ([{**OPENROUTER, "inconnu": 1}], "inconnue"),
+    ],
+)
+def test_reglage_liste_refusee(liste: list[Any], motif: str) -> None:
+    with pytest.raises(ValueError, match=motif):
+        valider_reglage(liste)
+
+
+def test_parametres_supplementaires_generique_seulement() -> None:
+    generique = {"id": "e5", "preset": "generique", "url_base": "https://h.example/v1"}
+    valeur = {**generique, "modele": "m", "parametres_supplementaires": {"reasoning_effort": "low"}}
+    assert valider_reglage([valeur])[0]["parametres_supplementaires"] == {"reasoning_effort": "low"}
+    with pytest.raises(ValueError, match="generique"):
+        valider_reglage([{**OVH, "parametres_supplementaires": {"reasoning_effort": "low"}}])
     with pytest.raises(ValueError, match="interdites"):
-        valider_reglage({**DEFAUT, "parametres_supplementaires": {"model": "x"}})
+        valider_reglage([{**valeur, "parametres_supplementaires": {"model": "x"}}])
     with pytest.raises(ValueError, match="2 Ko"):
-        valider_reglage({**DEFAUT, "parametres_supplementaires": {"a": "x" * 3000}})
+        valider_reglage([{**valeur, "parametres_supplementaires": {"a": "x" * 3000}}])
 
 
-def test_reglage_illisible_vaut_defaut(stockage: Stockage) -> None:
-    stockage.ecrire_reglage("modele_externe", {"actif": True, "url_base": "http://x.example"})
-    assert lire_reglage(stockage)["actif"] is False
+def test_reglage_illisible_vaut_vide(stockage: Stockage) -> None:
+    stockage.ecrire_reglage("fournisseurs_externes", [{**OPENROUTER, "url_base": "http://x"}])
+    assert lire_reglage(stockage) == []
 
 
-# --- Clé ----------------------------------------------------------------------------------
+# --- Clés ---------------------------------------------------------------------------------
 
 
-def test_coffre_chiffre_lit_efface(coffre: CoffreCle) -> None:
+def test_coffre_chiffre_lit_efface(tmp_path: Path) -> None:
+    coffre = CoffreCle(tmp_path, ChiffreurFactice())
     assert coffre.lire() is None
     coffre.enregistrer(CLE)
     assert CLE.encode() not in coffre.chemin.read_bytes()
@@ -112,56 +146,81 @@ def test_coffre_chiffre_lit_efface(coffre: CoffreCle) -> None:
     assert coffre.lire() is None and not coffre.presente()
 
 
-def test_coffre_corrompu_vaut_absente(coffre: CoffreCle) -> None:
-    coffre.chemin.write_bytes(b"corrompu")
-    assert coffre.lire() is None
+def test_une_cle_par_fournisseur(coffre: CoffreCles) -> None:
+    coffre.enregistrer("a1", CLE)
+    coffre.enregistrer("b2", "<autre-cle-factice>")
+    assert coffre.lire("a1").get_secret_value() == CLE  # type: ignore[union-attr]
+    assert coffre.lire("b2").get_secret_value() == "<autre-cle-factice>"  # type: ignore[union-attr]
+    assert coffre.lire("c3") is None and coffre.lire("../x") is None
+    with pytest.raises(ValueError):
+        coffre.enregistrer("../x", CLE)
+    coffre.ne_garder_que(["b2"])
+    assert not coffre.presente("a1") and coffre.presente("b2")
+
+
+def test_coffre_corrompu_vaut_absente(coffre: CoffreCles) -> None:
+    coffre.pour("a1").chemin.write_bytes(b"corrompu")
+    assert coffre.lire("a1") is None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI : Windows seulement")
 def test_dpapi_aller_retour(tmp_path: Path) -> None:
-    coffre = CoffreCle(tmp_path)
-    coffre.enregistrer(CLE)
-    assert CLE.encode() not in coffre.chemin.read_bytes()
-    lue = coffre.lire()
+    coffre = CoffreCles(tmp_path)
+    coffre.enregistrer("a1", CLE)
+    assert CLE.encode() not in coffre.pour("a1").chemin.read_bytes()
+    lue = coffre.lire("a1")
     assert lue is not None and lue.get_secret_value() == CLE
 
 
-def test_pont_ne_renvoie_jamais_la_cle(stockage: Stockage, coffre: CoffreCle) -> None:
+def test_pont_ne_renvoie_jamais_la_cle(stockage: Stockage, coffre: CoffreCles) -> None:
     pont = PontReglages(stockage, coffre=coffre)
-    assert pont.appeler("modele_externe")["cle_enregistree"] is False
-    assert pont.appeler("enregistrer_cle", CLE) == {"ok": True, "cle_enregistree": True}
-    reponse = pont.appeler("modele_externe")
-    assert reponse["cle_enregistree"] is True and CLE not in json.dumps(reponse)
-    assert CLE not in json.dumps(pont.appeler("lire"))
-    assert pont.appeler("effacer_cle") == {"ok": True, "cle_enregistree": False}
-    assert pont.appeler("enregistrer_cle", "")["ok"] is False
+    assert pont.appeler("ecrire", "fournisseurs_externes", [OPENROUTER])["ok"] is True
+    assert pont.appeler("fournisseurs_externes")["fournisseurs"][0]["cle_enregistree"] is False
+    assert pont.appeler("enregistrer_cle", "a1", CLE) == {"ok": True, "cle_enregistree": True}
+    reponse = pont.appeler("fournisseurs_externes")
+    assert reponse["fournisseurs"][0]["cle_enregistree"] is True
+    assert CLE not in json.dumps(reponse) and CLE not in json.dumps(pont.appeler("lire"))
+    assert pont.appeler("effacer_cle", "a1") == {"ok": True, "cle_enregistree": False}
+    assert pont.appeler("enregistrer_cle", "a1", "")["ok"] is False
+    assert pont.appeler("enregistrer_cle", "../x", CLE)["ok"] is False
 
 
-def test_pont_ecrire_reglage(stockage: Stockage) -> None:
-    pont = PontReglages(stockage)
-    valeur = {**DEFAUT, "actif": True, "url_base": "https://oai.endpoints.example/v1"}
-    assert pont.appeler("ecrire", "modele_externe", valeur) == {"ok": True}
-    assert lire_reglage(stockage)["actif"] is True
-    refus = pont.appeler("ecrire", "modele_externe", {**valeur, "url_base": "http://a.example"})
+def test_pont_liste_presets_et_ordre(stockage: Stockage, coffre: CoffreCles) -> None:
+    pont = PontReglages(stockage, coffre=coffre)
+    vide = pont.appeler("fournisseurs_externes")
+    assert vide["fournisseurs"] == [] and vide["max"] == MAX_FOURNISSEURS
+    assert [p["nom"] for p in vide["presets"]] == ["openrouter", "mistral", "ovh", "generique"]
+    coffre.enregistrer("a1", CLE)
+    r = pont.appeler("ecrire", "fournisseurs_externes", [MISTRAL, OPENROUTER])
+    assert [e["id"] for e in r["fournisseurs"]] == ["b2", "a1"]
+    assert [e["id"] for e in lire_reglage(stockage)] == ["b2", "a1"]
+    # retirer une entrée efface sa clé
+    assert pont.appeler("ecrire", "fournisseurs_externes", [MISTRAL])["ok"] is True
+    assert not coffre.presente("a1")
+    refus = pont.appeler(
+        "ecrire", "fournisseurs_externes", [{**MISTRAL, "url_base": "http://a.example"}]
+    )
     assert refus["ok"] is False and refus["erreur"]["code"] == "reglage-invalide"
     assert "http://a.example" not in refus["erreur"]["message"]
 
 
-def test_pont_tester_cle_du_champ_ou_enregistree(stockage: Stockage, coffre: CoffreCle) -> None:
+def test_pont_tester_cle_du_champ_ou_enregistree(stockage: Stockage, coffre: CoffreCles) -> None:
     recus: list[Any] = []
 
-    def tester(reglage: dict[str, Any], cle: Any) -> dict[str, Any]:
-        recus.append((reglage, cle))
+    def tester(entree: dict[str, Any], cle: Any) -> dict[str, Any]:
+        recus.append((entree, cle))
         return {"reussi": False, "motif": "http-401", "hote": "openrouter.ai"}
 
     pont = PontReglages(stockage, coffre=coffre, tester=tester)
-    r = pont.appeler("tester_modele_externe", {**DEFAUT, "cle": CLE})
+    r = pont.appeler("tester_modele_externe", {**OPENROUTER, "cle": CLE})
     assert r == {"ok": True, "reussi": False, "motif": "http-401", "hote": "openrouter.ai"}
     assert recus[-1][1].get_secret_value() == CLE
-    coffre.enregistrer("<autre-cle-factice>")
-    pont.appeler("tester_modele_externe", dict(DEFAUT))
+    coffre.enregistrer("a1", "<autre-cle-factice>")
+    pont.appeler("tester_modele_externe", dict(OPENROUTER))
     assert recus[-1][1].get_secret_value() == "<autre-cle-factice>"
-    assert pont.appeler("tester_modele_externe", {**DEFAUT, "url_base": "http://a"})["ok"] is False
+    assert recus[-1][0]["preset"] == "openrouter"
+    invalide = {**OPENROUTER, "url_base": "http://a"}
+    assert pont.appeler("tester_modele_externe", invalide)["ok"] is False
 
 
 # --- Réseau -------------------------------------------------------------------------------
@@ -178,20 +237,26 @@ def _verdict(config: Any, profil: str, methode: str, url: str) -> bool:
     ).autorise
 
 
-def test_profil_modele_externe_une_seule_regle() -> None:
+def test_profil_modele_externe_une_regle_par_fournisseur() -> None:
     base = charger_config_reseau()
     url = "https://openrouter.ai/api/v1/chat/completions"
+    mistral = "https://api.mistral.ai/v1/chat/completions"
     assert not _verdict(base, "modele-externe", "POST", url)  # inactif : rien
-    config = avec_modele_externe(base, "https://openrouter.ai/api/v1")
+    config = avec_modele_externe(
+        base, ["https://openrouter.ai/api/v1", "https://api.mistral.ai/v1"]
+    )
+    assert len(config.profils.modele_externe.regles) == 2
     assert _verdict(config, "modele-externe", "POST", url)
+    assert _verdict(config, "modele-externe", "POST", mistral)
     assert not _verdict(config, "modele-externe", "GET", url)
     assert not _verdict(config, "modele-externe", "POST", "https://openrouter.ai/api/v1/models")
+    assert not _verdict(config, "modele-externe", "POST", "https://api.mistral.ai/v1/models")
     assert not _verdict(
         config, "modele-externe", "POST", "https://openrouter.ai:8443/api/v1/chat/completions"
     )
-    # ni l'assistant ni l'outillage n'héritent de l'hôte ; la Liste blanche est inchangée
+    # ni l'assistant ni l'outillage n'héritent des hôtes ; la Liste blanche est inchangée
     assert not _verdict(config, "assistant", "POST", url)
-    assert not _verdict(config, "outillage", "GET", url)
+    assert not _verdict(config, "outillage", "GET", mistral)
     assert config.profils.outillage == base.profils.outillage
     assert base.profils.modele_externe.regles == []
 
@@ -221,26 +286,40 @@ def _passerelle(journal: JournalMemoire) -> Passerelle:
     return Passerelle(Mode(), journal)
 
 
-def test_inactif_aucun_changement(stockage: Stockage) -> None:
-    llm = object()
-    assemblage = SimpleNamespace(
+def _assemblage(llm: Any) -> Any:
+    return SimpleNamespace(
         service=SimpleNamespace(llm=llm, mode=Mode()), passerelle=_passerelle(JournalMemoire())
     )
-    assert brancher_hybride(assemblage, "slm", lire_reglage(stockage), None) is None
+
+
+def test_aucun_actif_aucun_changement(stockage: Stockage) -> None:
+    llm = object()
+    assemblage = _assemblage(llm)
+    assert brancher_hybride(assemblage, "slm", lire_reglage(stockage), lambda _i: None) is None
+    entrees = valider_reglage([{**OPENROUTER, "actif": False}])
+    assert brancher_hybride(assemblage, "slm", entrees, lambda _i: None) is None
     assert assemblage.service.llm is llm
 
 
-def test_actif_branche_le_composite() -> None:
+def test_actifs_branches_dans_l_ordre_avec_leur_cle() -> None:
     from slmsp.inference.hybride import ClientHybride
 
     llm = SimpleNamespace(taille_contexte=2048)
-    assemblage = SimpleNamespace(
-        service=SimpleNamespace(llm=llm, mode=Mode()), passerelle=_passerelle(JournalMemoire())
-    )
-    hote = brancher_hybride(assemblage, "slm", {**DEFAUT, "actif": True}, SecretStr(CLE))
-    assert hote == "openrouter.ai"
-    assert isinstance(assemblage.service.llm, ClientHybride)
-    assert assemblage.service.llm.local is llm and assemblage.service.llm.taille_contexte == 2048
+    assemblage = _assemblage(llm)
+    entrees = valider_reglage([MISTRAL, OVH, OPENROUTER])
+    cles = {"a1": SecretStr(CLE), "b2": SecretStr("<autre-cle-factice>")}
+    en_cours = brancher_hybride(assemblage, "slm", entrees, cles.get)
+    assert en_cours == {
+        "tete": "mistral/mistral-small-latest",
+        "preset": "mistral",
+        "hote": "api.mistral.ai",
+        "modele": "mistral-small-latest",
+        "secours": 1,
+    }
+    composite = assemblage.service.llm
+    assert isinstance(composite, ClientHybride)
+    assert [c.preset.nom for c in composite.externes] == ["mistral", "openrouter"]
+    assert composite.local is llm and composite.taille_contexte == 2048
     # la passerelle de l'assemblage n'est pas modifiée
     assert assemblage.passerelle.config.profils.modele_externe.regles == []
 
@@ -248,18 +327,18 @@ def test_actif_branche_le_composite() -> None:
 def test_tester_connexion_reussite_et_echec() -> None:
     import httpx2  # noqa: TID251 (tests : transport factice)
 
+    entree = valider_reglage([MISTRAL])[0]
+
     def ok(requete: Any) -> Any:
         corps = json.loads(requete.content)
-        assert corps["max_tokens"] == 1
+        assert corps["max_tokens"] == 1 and "seed" not in corps
+        assert str(requete.url) == "https://api.mistral.ai/v1/chat/completions"
         fin = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
         return httpx2.Response(200, content=f"data: {json.dumps(fin)}\n\ndata: [DONE]\n".encode())
 
     journal = JournalMemoire()
     r = connexion_testee(
-        {**DEFAUT, "actif": True},
-        SecretStr(CLE),
-        _passerelle(journal),
-        transport_interne=httpx2.MockTransport(ok),
+        entree, SecretStr(CLE), _passerelle(journal), transport_interne=httpx2.MockTransport(ok)
     )
     assert r["reussi"] is True and isinstance(r["latence_ms"], int)
     assert [e.profil for e in journal.lister()] == ["modele-externe"]
@@ -268,29 +347,26 @@ def test_tester_connexion_reussite_et_echec() -> None:
         return httpx2.Response(401, json={"error": {"message": "<corps-erreur-factice>"}})
 
     r = connexion_testee(
-        dict(DEFAUT),
+        entree,
         SecretStr(CLE),
         _passerelle(journal),
         transport_interne=httpx2.MockTransport(refus),
     )
-    assert r == {"reussi": False, "motif": "http-401", "hote": "openrouter.ai"}
-    r = connexion_testee(dict(DEFAUT), None, _passerelle(journal))
+    assert r == {"reussi": False, "motif": "http-401", "hote": "api.mistral.ai"}
+    r = connexion_testee(entree, None, _passerelle(journal))
     assert r["motif"] == "cle-absente"
 
 
 # --- Indicateur de Mode et À propos -----------------------------------------------------
 
 
-def test_mode_et_a_propos_portent_l_hote() -> None:
+def test_mode_et_a_propos_portent_la_tete_et_les_secours() -> None:
     assert "modele_externe" not in PontMode(Mode()).etat()
-    assert PontMode(Mode(), modele_externe="openrouter.ai").etat()["modele_externe"] == (
-        "openrouter.ai"
-    )
-    pont = PontReglages(modele_externe={"hote": "openrouter.ai", "modele": "<modele-factice>"})
-    assert pont.a_propos()["modele_externe"] == {
-        "hote": "openrouter.ai",
-        "modele": "<modele-factice>",
-    }
+    etat = PontMode(Mode(), modele_externe="mistral/m", secours_externes=2).etat()
+    assert etat["modele_externe"] == "mistral/m" and etat["secours_externes"] == 2
+    en_cours = {"tete": "mistral/m", "preset": "mistral", "hote": "h", "modele": "m", "secours": 2}
+    pont = PontReglages(modele_externe=en_cours)
+    assert pont.a_propos()["modele_externe"] == en_cours
     assert PontReglages().a_propos()["modele_externe"] is None
 
 
@@ -300,7 +376,7 @@ def test_mode_et_a_propos_portent_l_hote() -> None:
 class FluxAvecModele:
     def __init__(self) -> None:
         self._flux = iter([Jeton(texte="<réponse-factice-1>"), Fin(raison="terminee")])
-        self.modele_repondant = "externe:openrouter.ai/<modele-factice>"
+        self.modele_repondant = "externe:openrouter/<modele-factice>"
 
     def __iter__(self) -> FluxAvecModele:
         return self
@@ -333,7 +409,7 @@ def _pousses(service: Service, modele_local: str | None) -> list[dict[str, Any]]
 
 def test_fin_porte_le_modele_repondant() -> None:
     lots = _pousses(Service(FluxAvecModele()), "slm")
-    assert lots[-1]["modele_repondant"] == "externe:openrouter.ai/<modele-factice>"
+    assert lots[-1]["modele_repondant"] == "externe:openrouter/<modele-factice>"
     flux = iter([Jeton(texte="<réponse-factice-1>"), Fin(raison="terminee")])
     assert _pousses(Service(flux), "slm")[-1]["modele_repondant"] == "local:slm"
     flux = iter([Fin(raison="terminee")])
@@ -346,22 +422,22 @@ def test_historique_et_retours_consignent_le_modele(stockage: Stockage) -> None:
         {
             "role": "assistant",
             "content": "<réponse-factice-1>",
-            "modele_repondant": "externe:openrouter.ai/<modele-factice>",
+            "modele_repondant": "externe:openrouter/<modele-factice>",
         },
     ]
     historique = PontHistorique(stockage)
     r = historique.appeler("enregistrer", "Q", messages, [], None)
     assert r["ok"] is True
     lu = historique.appeler("ouvrir", r["id"])["conversation"]["messages"][1]
-    assert lu["modele_repondant"] == "externe:openrouter.ai/<modele-factice>"
+    assert lu["modele_repondant"] == "externe:openrouter/<modele-factice>"
     invalide = [messages[0], {**messages[1], "modele_repondant": 3}]
     assert historique.appeler("enregistrer", "Q", invalide, [], None)["ok"] is False
 
     assert PontRetours(stockage).appeler("noter", r["id"], 1, "pouce_haut") == {"ok": True}
     retour = stockage.lister_retours()[0]
-    assert retour["modele_repondant"] == "externe:openrouter.ai/<modele-factice>"
+    assert retour["modele_repondant"] == "externe:openrouter/<modele-factice>"
     export = json.loads(construire_export(stockage, prenoms=frozenset()).contenu)
-    assert export["retours"][0]["modele_repondant"] == "externe:openrouter.ai/<modele-factice>"
+    assert export["retours"][0]["modele_repondant"] == "externe:openrouter/<modele-factice>"
 
 
 def test_migration_additive_des_retours(tmp_path: Path) -> None:

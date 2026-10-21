@@ -40,13 +40,10 @@ REGLAGES_DEFAUT: Final[dict[str, Any]] = {
     "fenetre": None,
     "plus_deplie": False,
     "modele": None,  # slug choisi dans les Paramètres (story 12.15), appliqué au démarrage suivant
-    # Modèle externe (story 17.4), appliqué au démarrage suivant ; la clé n'est jamais ici.
-    "modele_externe": {
-        "actif": False,
-        "url_base": "https://openrouter.ai/api/v1",
-        "modele": "qwen/qwen3.6-27b",
-        "parametres_supplementaires": {},
-    },
+    # Fournisseurs externes (story 17.4, amendement 14), dans l'ordre d'essai, 3 au plus :
+    # `{id, preset, url_base, modele, actif, parametres_supplementaires}`. Appliqués au
+    # démarrage suivant ; les clés ne sont jamais ici (`app/cle_externe.py`).
+    "fournisseurs_externes": [],
 }
 """Clés de réglage admises et leur valeur par défaut (valeurs stockées en JSON)."""
 

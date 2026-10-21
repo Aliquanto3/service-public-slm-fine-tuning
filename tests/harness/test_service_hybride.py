@@ -125,3 +125,26 @@ def test_sans_hybride_option_ignoree(table: Any, config_harnais: Any) -> None:
     assert not hasattr(flux, "modele_repondant")
     assert isinstance(list(flux)[-1], Fin)
     assert "forcer_local" not in (local.appels[0]["options"] or {})
+
+
+def test_cascade_bandeau_du_fournisseur_de_secours(table: Any, config_harnais: Any) -> None:
+    """Amendement 14 : le premier fournisseur échoue, le second répond ; le bandeau le dit."""
+    from types import SimpleNamespace
+
+    premier, second = Externe(echec="http-401"), Externe()
+    premier.preset = SimpleNamespace(nom="openrouter")  # type: ignore[attr-defined]
+    second.preset = SimpleNamespace(nom="mistral")  # type: ignore[attr-defined]
+    local = FakeLlm(script(mots(5, "locale")))
+    instance = AssistantService(
+        ClientHybride(local, [premier, second], Mode(), slug_local="slm"),  # type: ignore[list-item]
+        FakeEmbedder(),
+        FakeVectorStore([passage(1, 0.9)]),
+        SpyToolPort(),
+        SpyModePort(),
+        config_harnais,
+        taches=table,
+    )
+    flux = instance.repondre("Q", QUESTION)
+    avertis = [e for e in flux if getattr(e, "code", None) == CODE_EXTERNE_INDISPONIBLE]
+    assert [a.message for a in avertis] == ["Réponse de mistral en secours (openrouter : http-401)"]
+    assert not local.appels

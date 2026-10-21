@@ -9,7 +9,8 @@
 3. le profil : `assistant` (Liste blanche, correspondance exacte du nom d'hôte),
    `outillage` (règles de `config/reseau.toml`), `aucun` (tout refusé), `eval-distant`
    (règles de `config/reseau.toml`, sans Liste blanche : génération distante, story 17.1),
-   `modele-externe` (une seule règle calculée au lancement, sans Liste blanche, story 17.4).
+   `modele-externe` (une règle par fournisseur externe actif, calculée au lancement, sans
+   Liste blanche, story 17.4).
 
 Un nom d'hôte est normalisé (minuscules, point final retiré) avant toute comparaison.
 """

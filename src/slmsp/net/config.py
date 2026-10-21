@@ -8,6 +8,7 @@ validés (ni adresse IP, ni joker) et normalisés à la lecture.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -117,8 +118,8 @@ class Profils(ModeleConfig):
     eval_distant: ConfigProfil = Field(default_factory=ConfigProfil, alias="eval-distant")
     """Génération d'un modèle distant (story 17.1) : règles seules, sans Liste blanche."""
     modele_externe: ConfigProfil = Field(default_factory=ConfigProfil, alias="modele-externe")
-    """Modèle externe de l'application (story 17.4) : vide dans `reseau.toml`, une seule règle
-    ajoutée au lancement par `avec_modele_externe` quand le réglage est actif."""
+    """Fournisseurs externes de l'application (story 17.4) : vide dans `reseau.toml`, une règle
+    par fournisseur actif ajoutée au lancement par `avec_modele_externe`."""
 
     @field_validator("aucun")
     @classmethod
@@ -149,23 +150,29 @@ class ConfigListeBlanche(ModeleConfig):
     hotes: list[Hote] = Field(min_length=1)
 
 
-def avec_modele_externe(config: ConfigReseau, url_base: str) -> ConfigReseau:
-    """Copie de `config` dont le profil `modele-externe` n'a qu'une règle : `POST
-    <url_base>/chat/completions` vers l'hôte de `url_base` (port 443 imposé par la forme).
+def avec_modele_externe(config: ConfigReseau, url_bases: str | Sequence[str]) -> ConfigReseau:
+    """Copie de `config` dont le profil `modele-externe` a une règle par URL de base : `POST
+    <url_base>/chat/completions` vers son hôte (port 443 imposé par la forme). Story 17.4 :
+    une URL par fournisseur externe actif (amendement 14).
 
     Les autres profils et la Liste blanche ne changent pas. Lève `ValueError` pour une URL
     qui n'est pas HTTPS sur un nom d'hôte.
     """
-    cible = analyser_url(url_base.rstrip("/") + "/chat/completions")
-    if cible.schema != "https" or cible.port not in (None, 443) or cible.identifiants:
-        raise ValueError("URL HTTPS sur le port 443 attendue")
-    regle = Regle(
-        nom="modele-externe",
-        methodes=["POST"],
-        hotes=[_valider_hote(cible.hote)],
-        chemins=[_valider_chemin(cible.chemin)],
-    )
-    profils = config.profils.model_copy(update={"modele_externe": ConfigProfil(regles=[regle])})
+    urls = [url_bases] if isinstance(url_bases, str) else list(url_bases)
+    regles = []
+    for numero, url_base in enumerate(urls, start=1):
+        cible = analyser_url(url_base.rstrip("/") + "/chat/completions")
+        if cible.schema != "https" or cible.port not in (None, 443) or cible.identifiants:
+            raise ValueError("URL HTTPS sur le port 443 attendue")
+        regles.append(
+            Regle(
+                nom=f"modele-externe-{numero}",
+                methodes=["POST"],
+                hotes=[_valider_hote(cible.hote)],
+                chemins=[_valider_chemin(cible.chemin)],
+            )
+        )
+    profils = config.profils.model_copy(update={"modele_externe": ConfigProfil(regles=regles)})
     return config.model_copy(update={"profils": profils})
 
 

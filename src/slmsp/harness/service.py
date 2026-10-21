@@ -30,7 +30,8 @@ mesures du budget de prompt (`harness.budget`).
 
 Mode hybride (story 17.4) : si le `LlmPort` expose `echange(forcer_local=...)`
 (`inference.hybride.ClientHybride`), chaque réponse utilise son propre échange. Un secours
-local avant le premier jeton ajoute un `Avertissement(modele-externe-indisponible)` ; un échec
+avant le premier jeton (fournisseur suivant de la cascade ou modèle local) ajoute un
+`Avertissement(modele-externe-indisponible)` portant le `bandeau` de l'échange ; un échec
 du modèle externe après son premier jeton donne `Erreur(modele-externe-interrompu)`. Le flux
 rendu expose alors `modele_repondant`. L'option `forcer_local` (retirée avant le `LlmPort`)
 fait répondre le modèle local (« Réessayer avec le modèle local »).
@@ -347,7 +348,8 @@ class AssistantService:
                 if motif and not signale:
                     signale = True
                     yield Avertissement(
-                        code=CODE_EXTERNE_INDISPONIBLE, message=message_secours(motif)
+                        code=CODE_EXTERNE_INDISPONIBLE,
+                        message=getattr(echange, "bandeau", None) or message_secours(motif),
                     )
                 if isinstance(evenement, Jeton) and premier is None:
                     premier = perf_counter()

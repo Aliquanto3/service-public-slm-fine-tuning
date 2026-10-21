@@ -70,7 +70,7 @@ class Pont:
         *,
         coffre: Any = None,
         tester_externe: Callable[..., dict[str, Any]] | None = None,
-        modele_externe: Mapping[str, str] | None = None,
+        modele_externe: Mapping[str, Any] | None = None,
     ) -> None:
         # Attributs privés : pywebview n'expose pas les noms en `_`.
         self._fenetre = fenetre
@@ -80,14 +80,16 @@ class Pont:
         self._stockage = stockage
         self._liste_blanche = liste_blanche  # lue dans `config/` au premier `ouvrir_lien`
         self._conversation = Conversation(service, self._pousser, modele_local=modele_actif)
-        # Modèle externe (story 17.4) : `{"hote", "modele"}` s'il est actif depuis le démarrage.
+        # Fournisseurs externes (story 17.4) : `{tete, preset, hote, modele, secours}` si l'un
+        # d'eux est actif depuis le démarrage.
         externe = dict(modele_externe) if modele_externe else None
         self._domaines: dict[str, Any] = {
             "mode": PontMode(
                 service.mode,
                 stockage,
                 self._pousser,
-                modele_externe=externe["hote"] if externe else None,
+                modele_externe=externe["tete"] if externe else None,
+                secours_externes=int(externe.get("secours", 0)) if externe else 0,
             ),
             "reglages": PontReglages(
                 stockage,

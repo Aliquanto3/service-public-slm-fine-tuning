@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 from urllib.parse import urlsplit
 
-from slmsp.app.cle_externe import CoffreCle
+from slmsp.app.cle_externe import CoffreCles
 from slmsp.app.modele_actif import resoudre_modele_actif
-from slmsp.app.modele_externe import brancher_hybride, lire_reglage, tester_connexion
+from slmsp.app.modele_externe import actifs, brancher_hybride, lire_reglage, tester_connexion
 from slmsp.app.pont import Pont
 from slmsp.app.pont.conversation import reponse_erreur
 from slmsp.app.stockage import JournalApplication, Stockage, dossier_donnees
@@ -340,7 +340,7 @@ class Demarrage:
         delai_page_s: float = 15.0,
         pas_s: float = 0.1,
         chrono: Chrono | None = None,
-        coffre: CoffreCle | None = None,
+        coffre: CoffreCles | None = None,
     ) -> None:
         self._stockage = stockage
         self._coffre = coffre
@@ -422,7 +422,7 @@ class Demarrage:
                 coffre=coffre,
                 tester_externe=None
                 if passerelle is None
-                else (lambda reglage, cle: tester_connexion(reglage, cle, passerelle)),
+                else (lambda entree, cle: tester_connexion(entree, cle, passerelle)),
                 modele_externe=externe,
             )
             self._differe.brancher(pont)
@@ -431,24 +431,23 @@ class Demarrage:
                 self.chrono.pret()
             self._arret.wait()
 
-    def _coffre_cle(self) -> CoffreCle:
+    def _coffre_cle(self) -> CoffreCles:
         if self._coffre is None:
-            self._coffre = CoffreCle(self._stockage.chemin.parent)
+            self._coffre = CoffreCles(self._stockage.chemin.parent)
         return self._coffre
 
     def _brancher_externe(
-        self, assemblage: Any, modele: str, coffre: CoffreCle
-    ) -> dict[str, str] | None:
-        """Mode hybride (story 17.4) si le réglage est actif ; sinon rien (aucun réseau)."""
-        reglage = lire_reglage(self._stockage)
-        if not reglage["actif"]:
+        self, assemblage: Any, modele: str, coffre: CoffreCles
+    ) -> dict[str, Any] | None:
+        """Mode hybride (story 17.4) si un fournisseur est actif ; sinon rien (aucun réseau)."""
+        entrees = lire_reglage(self._stockage)
+        if not actifs(entrees):
             return None
         try:
-            hote = brancher_hybride(assemblage, modele, reglage, coffre.lire())
+            return brancher_hybride(assemblage, modele, entrees, coffre.lire)
         except Exception as exc:
-            LOGGER.error("démarrage : modèle externe non branché (%s)", type(exc).__name__)
+            LOGGER.error("démarrage : fournisseurs externes non branchés (%s)", type(exc).__name__)
             return None
-        return None if hote is None else {"hote": hote, "modele": reglage["modele"]}
 
     def _page_prete(self) -> bool:
         """Attend l'évènement `loaded` puis `pywebviewready` (API et `slmspRecevoir` définis)."""

@@ -1,6 +1,9 @@
-"""Clé du modèle externe (story 17.4), chiffrée par DPAPI pour l'utilisateur Windows courant.
+"""Clés des fournisseurs externes (story 17.4), chiffrées par DPAPI pour l'utilisateur Windows
+courant.
 
-Fichier dédié `modele-externe.cle` du dossier de données (jamais la table `reglages`). La clé
+Une clé par fournisseur (amendement 14) : fichier dédié `fournisseur-<id>.cle` du dossier de
+données (jamais la table `reglages`), `id` étant l'identifiant de l'entrée du réglage
+`fournisseurs_externes` (`CoffreCles`). La clé
 n'est jamais journalisée ni renvoyée à l'interface : celle-ci ne sait que si une clé est
 enregistrée. Tout échec de déchiffrement (fichier corrompu, autre utilisateur, DPAPI absente)
 vaut « clé absente ».
@@ -15,7 +18,9 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -23,6 +28,8 @@ from pydantic import SecretStr
 
 LOGGER: Final = logging.getLogger("slmsp.app.cle_externe")
 NOM_FICHIER: Final = "modele-externe.cle"
+MOTIF_ID: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+"""Identifiant d'un fournisseur (nom de fichier sûr)."""
 LONGUEUR_MAX: Final = 4096
 CRYPTPROTECT_UI_FORBIDDEN: Final = 0x1
 ENTROPIE: Final = b"AssistantSP/modele-externe"
@@ -84,8 +91,10 @@ class ChiffreurDpapi:
 class CoffreCle:
     """Lecture, écriture et effacement de la clé chiffrée."""
 
-    def __init__(self, dossier: Path, chiffreur: Chiffreur | None = None) -> None:
-        self.chemin = Path(dossier) / NOM_FICHIER
+    def __init__(
+        self, dossier: Path, chiffreur: Chiffreur | None = None, *, nom_fichier: str = NOM_FICHIER
+    ) -> None:
+        self.chemin = Path(dossier) / nom_fichier
         self._chiffreur = chiffreur
 
     def _chiffreur_actif(self) -> Chiffreur:
@@ -126,4 +135,61 @@ class CoffreCle:
             self.chemin.unlink()
 
 
-__all__ = ["Chiffreur", "ChiffreurDpapi", "CoffreCle"]
+def id_valide(identifiant: object) -> bool:
+    return isinstance(identifiant, str) and MOTIF_ID.fullmatch(identifiant) is not None
+
+
+class CoffreCles:
+    """Une clé chiffrée par fournisseur externe ; `ValueError` pour un identifiant invalide."""
+
+    PREFIXE: Final = "fournisseur-"
+
+    def __init__(self, dossier: Path, chiffreur: Chiffreur | None = None) -> None:
+        self.dossier = Path(dossier)
+        self._chiffreur = chiffreur
+
+    def _chiffreur_partage(self) -> Chiffreur:
+        if self._chiffreur is None:
+            self._chiffreur = ChiffreurDpapi()
+        return self._chiffreur
+
+    def pour(self, identifiant: str) -> CoffreCle:
+        if not id_valide(identifiant):
+            raise ValueError("identifiant de fournisseur invalide")
+        return CoffreCle(self.dossier, self, nom_fichier=f"{self.PREFIXE}{identifiant}.cle")
+
+    # Chiffreur partagé (DPAPI créée à la première utilisation, dans le `try` de `lire`).
+    def proteger(self, donnees: bytes) -> bytes:
+        return self._chiffreur_partage().proteger(donnees)
+
+    def deproteger(self, donnees: bytes) -> bytes:
+        return self._chiffreur_partage().deproteger(donnees)
+
+    def lire(self, identifiant: str) -> SecretStr | None:
+        """Clé déchiffrée, ou `None` (absente, illisible, identifiant invalide)."""
+        if not id_valide(identifiant):
+            return None
+        return self.pour(identifiant).lire()
+
+    def presente(self, identifiant: str) -> bool:
+        return self.lire(identifiant) is not None
+
+    def enregistrer(self, identifiant: str, cle: str) -> None:
+        self.pour(identifiant).enregistrer(cle)
+
+    def effacer(self, identifiant: str) -> None:
+        if id_valide(identifiant):
+            self.pour(identifiant).effacer()
+
+    def ne_garder_que(self, identifiants: Iterable[str]) -> None:
+        """Efface les clés des fournisseurs retirés du réglage."""
+        gardes = {f"{self.PREFIXE}{i}.cle" for i in identifiants}
+        if not self.dossier.is_dir():
+            return
+        for fichier in self.dossier.glob(f"{self.PREFIXE}*.cle"):
+            if fichier.name not in gardes:
+                with contextlib.suppress(OSError):
+                    fichier.unlink()
+
+
+__all__ = ["Chiffreur", "ChiffreurDpapi", "CoffreCle", "CoffreCles", "id_valide"]

@@ -17,8 +17,9 @@ Poussée : à chaque changement de Mode observé (lecture, forçage), `{"type": 
 `evenement:mode`, puis `mode:change {hors_ligne}`. `rafraichir()` peut être appelé après une
 sonde pour pousser un changement.
 
-Modèle externe actif au démarrage (story 17.4) : `etat()` et la poussée portent en plus
-`"modele_externe": <hôte>` (clé absente sinon).
+Fournisseur externe actif au démarrage (story 17.4) : `etat()` et la poussée portent en plus
+`"modele_externe": <preset>/<modèle>` du fournisseur de tête et `"secours_externes": <nombre>`
+des fournisseurs de secours (clés absentes sinon).
 """
 
 from __future__ import annotations
@@ -54,8 +55,10 @@ class PontMode:
         stockage: Stockage | None = None,
         pousser: Callable[[list[dict[str, Any]]], None] | None = None,
         modele_externe: str | None = None,
+        secours_externes: int = 0,
     ) -> None:
         self._modele_externe = modele_externe
+        self._secours_externes = secours_externes
         self._mode = mode
         self._stockage = stockage
         self._pousser = pousser
@@ -95,6 +98,7 @@ class PontMode:
         }
         if self._modele_externe:
             etat["modele_externe"] = self._modele_externe
+            etat["secours_externes"] = self._secours_externes
         return etat
 
     def rafraichir(self) -> dict[str, Any]:
@@ -115,6 +119,7 @@ class PontMode:
                 }
                 if self._modele_externe:
                     charge["modele_externe"] = self._modele_externe
+                    charge["secours_externes"] = self._secours_externes
                 self._pousser([charge])
         return {"ok": True, **etat}
 
