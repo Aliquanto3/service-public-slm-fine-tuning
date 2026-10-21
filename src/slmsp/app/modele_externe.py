@@ -34,6 +34,7 @@ from slmsp.inference.client_openai import (
     motif_exception,
     valider_parametres,
     valider_url_base,
+    verifier_hote_gratuit,
 )
 from slmsp.inference.fournisseurs import PRESETS, preset
 from slmsp.inference.hybride import ClientHybride
@@ -112,8 +113,8 @@ def valider_entree(valeur: Any) -> dict[str, Any]:
     acces_gratuit = valeur.get("acces_gratuit", False)
     if not isinstance(acces_gratuit, bool):
         raise ValueError("acces_gratuit : booléen attendu")
-    if acces_gratuit and not choisi.acces_gratuit:
-        raise ValueError("accès gratuit : preset ovh seulement")
+    if acces_gratuit:
+        verifier_hote_gratuit(url_base, choisi.nom)
     return {
         "id": valeur["id"],
         "preset": choisi.nom,

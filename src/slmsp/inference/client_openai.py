@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import ssl
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -101,6 +102,15 @@ MOTIFS: Final = frozenset(
 2 requêtes par minute : entrée sautée sans appel, HTTP 429 ou coupure avant le premier jeton."""
 SUFFIXE_GRATUIT: Final = "-gratuit"
 """Suffixe du fournisseur d'une mesure en accès gratuit (`ovh-gratuit`)."""
+
+
+def verifier_hote_gratuit(url_base: str, preset_nom: str) -> None:
+    """Accès gratuit (sans clé) : l'hôte doit être exactement celui du preset ; `ValueError`."""
+    modele = preset(preset_nom)
+    if not modele.acces_gratuit or modele.url_base is None:
+        raise ValueError("accès gratuit : preset ovh seulement")
+    if analyser_url(url_base).hote != analyser_url(modele.url_base).hote:
+        raise ValueError("accès gratuit : hôte du preset seulement")
 
 
 def _entete_entier(entetes: Any, nom: str) -> int | None:
@@ -287,6 +297,21 @@ def motif_exception(exc: BaseException) -> str:
     return "connexion"
 
 
+def _coupure_tls(exc: BaseException) -> bool:
+    """Vrai pour une coupure TLS ou EOF (cause comprise) ; refus, DNS et délai : faux."""
+    vus = 0
+    courant: BaseException | None = exc
+    while courant is not None and vus < 5:
+        if isinstance(courant, (ssl.SSLError, EOFError)):
+            return True
+        noms = {classe.__name__ for classe in type(courant).__mro__}
+        if noms & {"ReadError", "RemoteProtocolError"} or "EOF" in str(courant):
+            return True
+        courant = courant.__cause__ or courant.__context__
+        vus += 1
+    return False
+
+
 def valider_url_base(url_base: Any) -> str:
     """`url_base` HTTPS (port 443), nom d'hôte sans identifiants, ni requête ni fragment.
 
@@ -383,8 +408,8 @@ class ClientOpenAI:
         self.derniere_duree_ms: int | None = None
         self.observateur = observateur
         self.acces_gratuit = acces_gratuit
-        if acces_gratuit and not self.preset.acces_gratuit:
-            raise ValueError("accès gratuit : preset ovh seulement")
+        if acces_gratuit:
+            verifier_hote_gratuit(self.url_base, self.preset.nom)
         # Accès gratuit : coût 0, aucune réservation sur le plafond (pire cas 0).
         self.plafond = None if acces_gratuit else plafond
         self.tarif = Tarif(0.0, 0.0) if acces_gratuit else tarif
@@ -406,6 +431,12 @@ class ClientOpenAI:
         self.debit_restant = restant
         reset = _entete_entier(entetes, "ratelimit-reset")
         self._debit_reprise = self._horloge() + max(0, reset) if reset is not None else None
+
+    def _noter_429(self, entetes: Any) -> None:
+        """429 : débit épuisé jusqu'à `ratelimit-reset` (60 s si absent)."""
+        reset = _entete_entier(entetes, "ratelimit-reset")
+        self.debit_restant = 0
+        self._debit_reprise = self._horloge() + (60 if reset is None else max(0, reset))
 
     def _debit_epuise(self) -> bool:
         """Vrai si le dernier `remaining` vaut 0 et que le `reset` n'est pas écoulé."""
@@ -493,8 +524,8 @@ class ClientOpenAI:
                 except Exception as exc:
                     self._mesurer(debut)
                     suivi.motif = motif_exception(exc)
-                    if self.acces_gratuit and suivi.motif == "connexion":
-                        suivi.motif = "debit-limite"  # coupure TLS : limite de débit d'OVH
+                    if self.acces_gratuit and _coupure_tls(exc):
+                        suivi.motif = "debit-limite"  # coupure TLS/EOF : limite de débit d'OVH
                     raise EchecAppel(suivi.motif) from None
                 try:
                     if self.acces_gratuit:
@@ -503,6 +534,7 @@ class ClientOpenAI:
                         statut = int(reponse.status_code)
                         if self.acces_gratuit and statut == 429:
                             self._mesurer(debut)  # pas de relance ni d'attente
+                            self._noter_429(reponse.headers)
                             suivi.motif = "debit-limite"
                             raise EchecAppel(suivi.motif)
                         valeur = reponse.headers.get("Retry-After")

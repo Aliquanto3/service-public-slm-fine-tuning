@@ -203,6 +203,43 @@ def test_429_et_coupure_tls_motif_debit_limite_sans_relance(reponse: Any) -> Non
     assert len(faux.requetes) == 1 and attentes == []
 
 
+def test_429_pose_debit_zero_et_reprise_ratelimit_reset_ou_60_s() -> None:
+    horloge = Horloge()
+    c = gratuit(Faux(429, restant=None, reset=None), horloge)
+    with pytest.raises(EchecAppel):
+        list(c.generer(MESSAGES))
+    assert c.debit_restant == 0 and c._debit_reprise == horloge.t + 60
+    c = gratuit(Faux(429, restant=5, reset=12), horloge)
+    with pytest.raises(EchecAppel):
+        list(c.generer(MESSAGES))
+    assert c.debit_restant == 0 and c._debit_reprise == horloge.t + 12
+
+
+@pytest.mark.parametrize(
+    ("erreur", "code"),
+    [
+        (httpx2.ConnectError("refus de connexion"), "connexion"),
+        (httpx2.ConnectTimeout("t"), "delai"),
+    ],
+    ids=["refus", "delai"],
+)
+def test_autres_erreurs_de_connexion_gardent_leur_code(erreur: Exception, code: str) -> None:
+    c = gratuit(Faux(erreur))
+    with pytest.raises(EchecAppel) as exc:
+        list(c.generer(MESSAGES))
+    assert exc.value.code == code
+
+
+def test_hote_hors_preset_refuse_en_acces_gratuit() -> None:
+    with pytest.raises(ValueError, match="hôte"):
+        valider_entree({**ENTREE, "url_base": "https://api.openai.com/v1"})
+    with pytest.raises(ValueError, match="hôte"):
+        ClientOpenAI(
+            None, "https://api.openai.com/v1", "m", None, preset_nom="ovh", acces_gratuit=True
+        )
+    assert valider_entree({**ENTREE, "url_base": OVH})["acces_gratuit"] is True
+
+
 def test_flux_coupe_avant_le_premier_jeton() -> None:
     def vide() -> Iterator[bytes]:
         raise httpx2.ReadError("coupure factice")
