@@ -832,3 +832,13 @@ def test_verdict_des_passages_consigne(depot_eval: Path, monkeypatch: pytest.Mon
     assert avec.statut == "ok" and avec.verdict_passages in ("oui", "non", "illisible")
     assert avec.trace[0]["type"] == "verification-passages"
     assert avec.trace[0]["verdict"] == avec.verdict_passages
+
+
+def test_verdict_absent_de_la_ligne_ecrite_quand_none(depot_eval: Path) -> None:
+    """Story 16.8 : sans vérification, la clé `verdict_passages` n'est pas sérialisée."""
+    jeu = lire_jeu("v1.0", depot_eval)
+    item = next(i for i in jeu.items if i.code == "Q")
+    generation = generer_item(harnais_factice(), jeu, item)
+    assert "verdict_passages" not in generation.model_dump(mode="json")
+    avec = generation.model_copy(update={"verdict_passages": "non"})
+    assert avec.model_dump(mode="json")["verdict_passages"] == "non"

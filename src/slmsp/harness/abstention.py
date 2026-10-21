@@ -15,6 +15,7 @@ Les textes fixes (consigne de vérification, phrase d'abstention, orientation) s
 from __future__ import annotations
 
 import functools
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,10 +25,12 @@ from pydantic import ConfigDict, Field
 
 from slmsp.core.canonique import sha256_hex
 from slmsp.core.config import ModeleConfig, charger_toml, racine_projet
-from slmsp.core.evenements import Fin, Jeton, VerificationPassages
+from slmsp.core.evenements import AppelOutil, Erreur, Fin, Jeton, VerificationPassages
 from slmsp.core.ports import Passage
 from slmsp.harness.prompts import construire_messages
 from slmsp.harness.taches import ContexteTache, PromptTache, Tache
+
+LOGGER: Final = logging.getLogger("slmsp.harness")
 
 NOM_TEXTES: Final = "q-abstention.toml"
 GRAMMAIRE_OUI_NON: Final = 'root ::= "oui" | "non"'
@@ -115,10 +118,14 @@ def verifier_passages(
     flux = iter(ctx.llm.generer(messages, tools=None, options=options))
     morceaux: list[str] = []
     fin: Fin | None = None
+    anomalie: str | None = None
     try:
         for evenement in flux:
             if isinstance(evenement, Jeton):
                 morceaux.append(evenement.texte)
+            elif isinstance(evenement, Erreur | AppelOutil):
+                anomalie = evenement.type
+                break
             elif isinstance(evenement, Fin):
                 fin = evenement
                 break
@@ -127,7 +134,12 @@ def verifier_passages(
         if callable(fermer):
             fermer()
     sortie = "".join(morceaux)
-    verdict = lire_verdict(sortie)
+    if anomalie is not None:
+        # Sans contenu (ni code ni message) : seul le type d'évènement est consigné.
+        LOGGER.warning("vérification des passages interrompue (%s) : verdict illisible", anomalie)
+        verdict: Verdict = "illisible"
+    else:
+        verdict = lire_verdict(sortie)
     return (
         VerificationPassages(
             verdict=verdict,

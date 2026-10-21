@@ -17,7 +17,15 @@ from harness_factices import (
     script,
 )
 
-from slmsp.core.evenements import Avertissement, Fin, Jeton, Sources, VerificationPassages
+from slmsp.core.evenements import (
+    AppelOutil,
+    Avertissement,
+    Erreur,
+    Fin,
+    Jeton,
+    Sources,
+    VerificationPassages,
+)
 from slmsp.harness.abstention import (
     GRAMMAIRE_OUI_NON,
     charger_textes,
@@ -101,7 +109,12 @@ def test_verdict_oui_ou_illisible_flux_inchange(
     verdict, *suite = evenements
     attendu = "oui" if sortie == "oui" else "illisible"
     assert verdict.verdict == attendu and verdict.abstention is False
-    assert suite == temoin  # octet pour octet, hors durée
+    # octet pour octet, hors usage : celui de la vérification s'ajoute à celui de la réponse
+    *corps, fin = suite
+    *corps_temoin, fin_temoin = temoin
+    assert corps == corps_temoin
+    assert fin.model_copy(update={"usage": None}) == fin_temoin.model_copy(update={"usage": None})
+    assert fin.usage == {cle: 2 * v for cle, v in fin_temoin.usage.items()}
     assert len(llm.appels) == 2
     assert llm.appels[1]["messages"] == construire_messages(table.tache("Q"), question, passages)
     assert "grammar" not in (llm.appels[1]["options"] or {})
@@ -177,3 +190,27 @@ def test_service_accepte_l_evenement(table, config_actif) -> None:
     )
     assert isinstance(evenements[0], VerificationPassages)
     assert isinstance(evenements[-1], Fin)
+
+
+def test_non_cumule_l_usage_et_la_coupure_de_verification(table, config_actif) -> None:
+    coupee = [*script("non")[:-1], Fin(raison="longueur", usage={"prompt_tokens": 7})]
+    evenements, _, _ = repondre(table, config_actif, FakeLlm(coupee), _passages(config_actif), "q")
+    fin = evenements[-1]
+    assert fin.raison == "longueur" and fin.usage["prompt_tokens"] == 7
+
+
+@pytest.mark.parametrize(
+    "anomalie", [Erreur(code="x", message="<m>"), AppelOutil(id="1", nom="o", arguments={})]
+)
+def test_erreur_ou_appel_outil_pendant_verification_est_illisible(
+    table, config_actif, anomalie, caplog
+) -> None:
+    texte = f"{mots(5, 'a')} [1]."
+    llm = FakeLlm([Jeton(texte="non"), anomalie], script(texte))
+    with caplog.at_level("WARNING", logger="slmsp.harness"):
+        evenements, _, _ = repondre(table, config_actif, llm, _passages(config_actif), "q")
+    verdict = evenements[0]
+    assert verdict.verdict == "illisible" and verdict.abstention is False
+    assert len(llm.appels) == 2  # la réponse est générée
+    assert any("vérification" in r.getMessage() for r in caplog.records)
+    assert "<m>" not in caplog.text

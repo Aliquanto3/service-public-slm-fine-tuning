@@ -157,7 +157,6 @@ _TYPES_EVENEMENTS: Final = (
     Progression,
     Repli,
     VerificationPassages,
-    VerificationPassages,
     Fin,
     Erreur,
 )

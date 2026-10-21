@@ -187,7 +187,6 @@ def charger_config_harnais(
         dedoublonnage=fichier.dedoublonnage,
         question=fichier.question,
         anti_boucle=fichier.anti_boucle,
-
         q_abstention=fichier.q_abstention,
         recherche=ConfigRecherche(k=index.k, seuil_pertinence=index.seuil_pertinence),
     )

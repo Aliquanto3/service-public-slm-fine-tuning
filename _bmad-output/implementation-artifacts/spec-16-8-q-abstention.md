@@ -40,3 +40,11 @@ Ils sont dans `config/prompts/q-abstention.toml`, un fichier séparé avec sa pr
   - Baseline dev1 et dev2 sans puis avec abstention (règle de décision de l'epic) ;
   - rejeu des scores bge-m3 ;
   - affichage éventuel du verdict dans l'interface (aujourd'hui, l'évènement est ignoré par le bus).
+
+## Revue
+
+- low, corrigé : `verdict_passages` omis de la ligne `Generation` quand il vaut `None` (abstention désactivée = lignes identiques à avant) ; test.
+- low, corrigé : doublon de `VerificationPassages` supprimé de `_TYPES_EVENEMENTS` (service).
+- low, corrigé : l'usage de l'appel de vérification est cumulé dans le `Fin` (abstention et réponse) ; sur `non`, `Fin.raison` reflète une vérification coupée (`longueur`) ; tests.
+- low, corrigé : `Erreur` ou `AppelOutil` pendant la vérification consigné au journal du harnais (type seul, sans contenu) et traité comme `illisible` (donc `oui`) ; test.
+- rejeté : D1, secrets, réseau, budget d'API : rien à signaler (textes fixes dans `q-abstention.toml`, hors données d'entraînement, aucun appel de plus quand `actif = false`).
