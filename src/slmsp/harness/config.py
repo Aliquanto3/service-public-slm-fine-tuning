@@ -92,10 +92,10 @@ class ConfigAntiBoucle(_Fige):
     """
 
     actif: bool = False
-    repetitions_ligne_max: int = Field(default=8, gt=0)
-    fenetre_mots: int = Field(default=120, gt=0)
+    repetitions_ligne_max: int = Field(default=12, gt=0)
+    fenetre_mots: int = Field(default=300, gt=0)
     taille_ngramme: int = Field(default=4, gt=0)
-    part_ngrammes_max: float = Field(default=0.95, gt=0, le=1)
+    part_ngrammes_max: float = Field(default=0.8, gt=0, le=1)
 
     @model_validator(mode="after")
     def _fenetre(self) -> Self:

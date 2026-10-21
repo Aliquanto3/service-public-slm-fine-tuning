@@ -9,13 +9,24 @@ Deux critères, seuils dans `[anti_boucle]` de `config/harnais.toml` (`ConfigAnt
   la coupure tombe au début de cette ligne, qui n'est jamais émise ;
 - **n-grammes** : sur les `fenetre_mots` derniers mots, la part des `taille_ngramme`-grammes
   déjà vus dans la fenêtre dépasse `part_ngrammes_max` ; la coupure tombe au début de la
-  ligne du mot qui déclenche (jamais avant le texte déjà émis).
+  ligne du mot qui déclenche, ou au texte déjà émis s'il va plus loin : ce critère ne retient
+  aucun jeton, la sortie relayée peut donc garder le début de la ligne en cours.
+
+Les mots sans caractère alphanumérique (`|`, `---`, `........`, `***`) ne comptent pas pour les
+n-grammes, comme les lignes qui n'en portent aucun pour le critère des lignes : séparateurs de
+tableaux Markdown et pointillés d'un formulaire ne déclenchent jamais.
+
+Périmètre : le garde-fou n'agit que dans le Harnais (`AssistantService._flux`), donc à
+l'évaluation (`evaluation.generation`) et dans l'application. Les appels directs au
+`LlmPort` hors Harnais n'en ont pas : `data/candidats.py`, `data/preferences.py`,
+`benchmarks/moteurs/llm.py` (génération de données et bancs bruts, raisons de fin inchangées).
 
 `DetecteurBoucle` est incrémental et pur (texte en entrée, position de coupure en sortie) : le
 même code sert au flux du Harnais (`borner_boucles`, évaluation et application) et au rejeu
 hors ligne (`point_de_coupure`). `borner_boucles` retient les seuls `Jeton` d'une ligne qui
 pourrait devenir une répétition de trop, et les rend inchangés dès qu'elle s'en écarte ; sur
-coupure, il émet le texte jusqu'à la coupure puis `Fin(raison="boucle")`.
+coupure, il émet exactement le texte jusqu'à la coupure (le dernier `Jeton` tronqué si besoin)
+puis `Fin(raison="boucle")`. Un flux épuisé sans `Fin` ni `Erreur` rend ses jetons retenus.
 """
 
 from __future__ import annotations
@@ -73,7 +84,9 @@ class DetecteurBoucle:
         C'est le début de la ligne en cours si elle peut encore devenir une répétition de
         trop (préfixe d'une ligne déjà vue `repetitions_ligne_max` fois), sinon la fin du texte.
         """
-        partielle = self._texte[self._debut_ligne :].lstrip()
+        # Comparée sans blancs de bord, comme les clés : une ligne suivie d'espaces ou d'un
+        # retour chariot (CRLF) reste retenue, et la ligne de trop n'est jamais émise.
+        partielle = self._texte[self._debut_ligne :].strip()
         if any(cle.startswith(partielle) for cle in self._satures):
             return self._debut_ligne
         return len(self._texte)
@@ -93,6 +106,8 @@ class DetecteurBoucle:
         """Compte les mots complets de `[_fin_mots, limite)` ; coupure n-grammes éventuelle."""
         config = self._config
         for trouve in _MOT.finditer(self._texte, self._fin_mots, limite):
+            if not _ALPHANUM.search(trouve.group()):
+                continue
             self._mots.append(trouve.group())
             fenetre = self._mots[-config.fenetre_mots :]
             if len(fenetre) < config.fenetre_mots:
@@ -100,6 +115,7 @@ class DetecteurBoucle:
             n = config.taille_ngramme
             grammes = [tuple(fenetre[i : i + n]) for i in range(len(fenetre) - n + 1)]
             repetes = len(grammes) - len(set(grammes))
+            del self._mots[: -config.fenetre_mots]
             if repetes / len(grammes) > config.part_ngrammes_max:
                 self._fin_mots = limite
                 return self._texte.rfind("\n", 0, trouve.start()) + 1
@@ -143,3 +159,4 @@ def borner_boucles(flux: Iterator[Evenement], config: ConfigAntiBoucle) -> Itera
                 yield Jeton(texte=retenus[0].texte[: limite - emis])
             yield Fin(raison=RAISON_BOUCLE)
             return
+    yield from retenus

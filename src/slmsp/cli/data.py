@@ -1477,7 +1477,7 @@ def _sous_ensemble(args: argparse.Namespace, racine: Path) -> int:
 
 
 def _aligner_ct(args: argparse.Namespace, racine: Path) -> int:
-    from slmsp.core.erreurs import ManifesteInvalide, ProvenanceInvalide
+    from slmsp.core.erreurs import ConfigurationInvalide, ManifesteInvalide, ProvenanceInvalide
     from slmsp.data.alignement_ct import lancer_alignement_ct
 
     if (
@@ -1508,7 +1508,7 @@ def _aligner_ct(args: argparse.Namespace, racine: Path) -> int:
     except OSError as exc:
         print(f"slmsp : formulation illisible ({exc})", file=sys.stderr)
         return int(CodeSortie.USAGE)
-    except (ManifesteInvalide, ProvenanceInvalide) as exc:
+    except (ManifesteInvalide, ProvenanceInvalide, ConfigurationInvalide) as exc:
         print(f"slmsp : {exc}", file=sys.stderr)
         return int(CodeSortie.USAGE)
     rapport = resultat.rapport

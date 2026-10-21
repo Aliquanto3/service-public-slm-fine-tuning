@@ -50,6 +50,57 @@ def test_lignes_sans_alphanumerique_ignorees() -> None:
     assert point_de_coupure(texte, CONFIG) is None
 
 
+@pytest.mark.parametrize("separateur", ["| --- | --- | --- |", "........ ........", "---"])
+def test_separateurs_ignores_par_les_ngrammes(separateur) -> None:
+    # Assez de mots pour remplir la fenêtre : seuls les mots alphanumériques comptent.
+    texte = "<a-factice>\n" + (separateur + "\n") * 60
+    assert point_de_coupure(texte, CONFIG) is None
+
+
+def formulaire() -> str:
+    """Structure d'un formulaire (emplacements répétés, pointillés, tableau), jetons factices."""
+    entete = varie(6)
+    adresses = "".join(
+        f"<champ-adresse-factice> : [<emplacement-factice>]\n<entre-factice-{i}>\n"
+        for i in range(10)
+    )
+    personnes = (
+        "<champ-nom-factice> : ........\n<champ-signature-factice> : ........\n"
+        "<champ-date-factice> : ..../..../........\n"
+    ) * 12
+    tableau = "| <col-a-factice> | <col-b-factice> |\n| --- | --- |\n" + (
+        "| <cellule-factice> | ........ |\n" * 12
+    )
+    return entete + adresses + personnes + tableau + varie(4)
+
+
+@pytest.mark.parametrize("taille", [1, 7, 10_000])
+def test_formulaire_non_coupe_avec_la_config_du_projet(taille) -> None:
+    config = charger_config_harnais().anti_boucle
+    flux = [*jetons(formulaire(), taille), FIN]
+    assert list(borner_boucles(iter(flux), config)) == flux
+
+
+def test_boucle_de_bloc_coupee_avec_la_config_du_projet() -> None:
+    # Bloc de 7 lignes répété 12 fois (lignes sous le seuil) : coupé par les n-grammes.
+    bloc = "".join(f"**[<emplacement-factice-{i}> <mot-a> <mot-b> <mot-c>]**\n\n" for i in range(7))
+    texte = varie(3) + bloc * 12
+    assert point_de_coupure(texte, charger_config_harnais().anti_boucle) is not None
+
+
+@pytest.mark.parametrize("fin_de_ligne", ["\r\n", "  \n", " \t\r\n"])
+def test_ligne_de_trop_jamais_emise_avec_blancs_de_fin(fin_de_ligne) -> None:
+    texte = "<entete-factice>\n" + ("<emplacement-factice>" + fin_de_ligne) * 6
+    sortie = list(borner_boucles(iter([*jetons(texte, 1), FIN]), CONFIG))
+    assert sortie[-1] == Fin(raison=RAISON_BOUCLE)
+    assert texte_de(sortie) == "<entete-factice>\n" + ("<emplacement-factice>" + fin_de_ligne) * 3
+
+
+def test_flux_sans_fin_rend_les_jetons_retenus() -> None:
+    flux = [Jeton(texte="<l-factice>\n" * 3), Jeton(texte="<l-fac")]
+    assert list(borner_boucles(iter(flux), CONFIG)) == flux
+
+
 def test_autres_evenements_conserves_dans_l_ordre() -> None:
     sources = Sources(sources=[])
     flux = [Jeton(texte="<x-factice>\n<y"), sources, Jeton(texte="-factice>"), FIN]

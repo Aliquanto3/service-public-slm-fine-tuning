@@ -15,7 +15,9 @@ from slmsp.cli import CodeSortie, main
 from slmsp.core.alignement_ct import aligner_jeu, extraire_libelles, verifier_alignement
 from slmsp.core.canonique import sha256_hex
 from slmsp.core.erreurs import ManifesteInvalide, ProvenanceInvalide
+from slmsp.data import alignement_ct
 from slmsp.data.alignement_ct import lancer_alignement_ct
+from slmsp.data.config import charger_config_donnees
 from slmsp.train.chargement import charger_jeu
 
 from .test_nettoyage import ecrire_source, ligne, nettoyer
@@ -41,6 +43,7 @@ def aligner(racine: Path, run_id: str, formulation: str = FORMULATION) -> Any:
         build_run_id=run_id,
         formulation=formulation,
         origine_formulation=ORIGINE,
+        origines_admises=[ORIGINE],
         consigner=lambda _m: None,
     )
 
@@ -181,11 +184,29 @@ def test_cli_options_sans_aligner_ct() -> None:
     assert code == CodeSortie.USAGE
 
 
-def test_cli_nominal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_origine_hors_liste_fermee_refusee_sans_version(tmp_path: Path) -> None:
     run_id, _ = ecrire_source(tmp_path, jeu())
+    for admises in ([], ["<autre-origine-factice>"], None):  # None : config du projet, vide
+        with pytest.raises(ManifesteInvalide, match="origines_admises"):
+            lancer_alignement_ct(
+                racine=tmp_path,
+                build_run_id=run_id,
+                formulation=FORMULATION,
+                origine_formulation=ORIGINE,
+                origines_admises=admises,
+                consigner=lambda _m: None,
+            )
+    assert not (tmp_path / "data" / "train" / "v2").exists()
+
+
+def test_config_du_projet_sans_origine_admise() -> None:
+    assert charger_config_donnees().alignement_ct.origines_admises == []
+
+
+def _cli(tmp_path: Path, run_id: str) -> int:
     fichier = tmp_path / "formulation.txt"
     fichier.write_text(FORMULATION + "\n", encoding="utf-8")
-    code = main(
+    return main(
         [
             "data",
             "build",
@@ -200,6 +221,23 @@ def test_cli_nominal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
             str(tmp_path),
         ]
     )
+
+
+def test_cli_refuse_tant_que_la_liste_fermee_est_vide(tmp_path: Path) -> None:
+    run_id, _ = ecrire_source(tmp_path, jeu())
+    assert _cli(tmp_path, run_id) == CodeSortie.USAGE
+    assert not (tmp_path / "data" / "train" / "v2").exists()
+
+
+def test_cli_nominal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reelle = charger_config_donnees()
+    bloc = reelle.alignement_ct.model_copy(update={"origines_admises": [ORIGINE]})
+    admise = reelle.model_copy(update={"alignement_ct": bloc})
+    monkeypatch.setattr(alignement_ct, "charger_config_donnees", lambda: admise)
+    run_id, _ = ecrire_source(tmp_path, jeu())
+    code = _cli(tmp_path, run_id)
     assert code == CodeSortie.SUCCES
     sortie = capsys.readouterr().out
     assert "lignes CT alignées : 1/2" in sortie and "jeu v2 (4 lignes)" in sortie

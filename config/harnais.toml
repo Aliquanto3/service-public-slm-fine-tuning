@@ -71,12 +71,16 @@ passages = 8
 [anti_boucle]
 actif = true
 # Une même ligne non vide (alphanumérique) admise au plus ce nombre de fois ; à la suivante,
-# la sortie est coupée au début de cette ligne.
-repetitions_ligne_max = 8
-# Part maximale de n-grammes de mots déjà vus sur les derniers `fenetre_mots` mots.
-# Calage (rejeu dev1, `outils/rejouer_anti_boucle.py`) : coupe les 13 boucles CT de v18 et
-# aucune sortie de la Baseline MiniCPM5-2B ; 6 lignes ou 0,6 couperaient aussi CR-515 de la
-# Baseline (vraie boucle à 1024 tokens, lignes répétées 8 et 7 fois).
-fenetre_mots = 120
+# la sortie est coupée au début de cette ligne. 12 : les emplacements répétés d'un courrier ou
+# d'un formulaire (12 × « Nom : ........ ») passent.
+repetitions_ligne_max = 12
+# Part maximale de n-grammes de mots déjà vus sur les derniers `fenetre_mots` mots (les mots
+# sans caractère alphanumérique, `|`, `---`, pointillés, ne comptent pas).
+# Calage (revue 16.3, rejeu dev1, `outils/rejouer_anti_boucle.py`) : coupe les 13 boucles CT
+# de v18 (CT-511 et CT-518, lignes vues 12 fois, par les n-grammes : 0,90 et 0,88 sur 300 mots)
+# et aucune sortie de la Baseline MiniCPM5-2B ni des runs distants Qwen3.6-27B et Mistral Small.
+# La fenêtre large écarte CR-515 de la Baseline (boucle de 2 lignes répétées 8 et 7 fois :
+# 0,72 sur 300 mots, mais 0,74 sur 120 mots, au-dessus de CT-518 à 0,68).
+fenetre_mots = 300
 taille_ngramme = 4
-part_ngrammes_max = 0.95
+part_ngrammes_max = 0.8

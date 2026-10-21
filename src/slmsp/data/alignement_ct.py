@@ -4,8 +4,10 @@
 MANIFEST) et écrit une **nouvelle version** `data/train/vN/` où chaque prompt CT reçoit la
 consigne de libellés `formulation`, avec les libellés extraits de la cible Mistral de sa ligne
 (`core.alignement_ct`). Aucune cible n'est réécrite, aucun appel réseau (D1). La formulation
-est fournie par l'appelant avec son origine (`origine_formulation`, consignée au MANIFEST) ;
-ce module n'en contient aucune. `train.chargement` revérifie la chaîne au chargement.
+est fournie par l'appelant avec son origine (`origine_formulation`, consignée au MANIFEST),
+qui doit figurer dans la liste fermée `[alignement_ct] origines_admises` de
+`config/donnees.toml` (vide par défaut : refus tant qu'Anaël n'y a rien inscrit) ; ce module
+n'en contient aucune. `train.chargement` revérifie la chaîne au chargement.
 Déterministe : même source et même formulation, même `sha256_train`.
 """
 
@@ -13,7 +15,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -32,6 +34,7 @@ from slmsp.core.schemas.entrainement import (
     ManifesteJeuEntrainement,
 )
 from slmsp.data.build import _creer_version
+from slmsp.data.config import charger_config_donnees
 from slmsp.data.preferences import _jeu_sft
 
 __all__ = ["ResultatAlignementCt", "lancer_alignement_ct"]
@@ -57,17 +60,27 @@ def lancer_alignement_ct(
     build_run_id: str,
     formulation: str,
     origine_formulation: str,
+    origines_admises: Collection[str] | None = None,
     consigner: Callable[[str], None] = print,
 ) -> ResultatAlignementCt:
     """Construit `data/train/vN/train.jsonl` aux prompts CT alignés depuis `build_run_id`.
 
     Avant tout run : `ManifesteInvalide` (run absent, d'un autre type, sans jeu SFT, jeu déjà
     aligné, restreint ou sélectionné, formulation invalide ou sans origine, aucune ligne CT
-    alignable) ou `ProvenanceInvalide` (SHA altéré).
+    alignable, origine hors de `origines_admises`) ou `ProvenanceInvalide` (SHA altéré).
+    `origines_admises` vaut par défaut `[alignement_ct] origines_admises` de
+    `config/donnees.toml`.
     """
     valider_formulation(formulation)
     if not origine_formulation.strip():
         raise ManifesteInvalide("alignement CT : origine de la formulation attendue (D1)")
+    if origines_admises is None:
+        origines_admises = charger_config_donnees().alignement_ct.origines_admises
+    if origine_formulation.strip() not in {o.strip() for o in origines_admises}:
+        raise ManifesteInvalide(
+            "alignement CT : origine de la formulation absente de [alignement_ct] "
+            "origines_admises de config/donnees.toml (liste fermée tenue par Anaël, D1)"
+        )
     base = Path(racine).resolve()
     version_src, manifeste_src, octets = _jeu_sft(build_run_id, base)
     try:
