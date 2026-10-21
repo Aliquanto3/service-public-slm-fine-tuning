@@ -39,6 +39,7 @@ import sys
 import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -629,9 +630,22 @@ def cmd_disjonction(racine: Path, version: str, reference: Path | None = None) -
 
 
 def cmd_verifier(
-    racine: Path, version: str, juges: Sequence[str], appeler: Appelant | None = None
+    racine: Path,
+    version: str,
+    juges: Sequence[str],
+    appeler: Appelant | None = None,
+    forcer: Sequence[str] = (),
 ) -> int:
+    """`forcer` : identifiants d'items dont tous les juges sont rappelés même si un verdict à
+    empreinte égale existe (story 16.1a). Le nouveau verdict s'ajoute au journal (ligne
+    `force` horodatée) et, étant le dernier, fait foi ; les précédents restent consignés."""
     items = charger_items(racine, _version(version))
+    forces = {f for f in forcer if f}
+    inconnus = sorted(forces - {str(i.get("id")) for i in items})
+    if inconnus:
+        raise ErreurOutil(
+            f"--forcer : identifiant(s) inconnu(s) de {version} : {', '.join(inconnus)}"
+        )
     construction = racine / "eval" / "construction" / version
     chemin = construction / NOM_VERDICTS
     deja = verdicts_courants(chemin)
@@ -645,6 +659,8 @@ def cmd_verifier(
         )
 
     def _a_refaire(item: Mapping[str, Any]) -> bool:
+        if str(item.get("id")) in forces:
+            return True
         ligne = deja.get(str(item.get("id")))
         return ligne is None or not _a_jour(item, ligne) or ligne.get("decision") == "incomplet"
 
@@ -652,11 +668,15 @@ def cmd_verifier(
     acquis = {
         str(i.get("id")): deja[str(i.get("id"))].get("juges", {})
         for i in a_faire
-        if _a_jour(i, deja.get(str(i.get("id"))))
+        if str(i.get("id")) not in forces and _a_jour(i, deja.get(str(i.get("id"))))
     }
     if appeler is None:
         appeler = ouvrir_appelant(juges, racine)
     lignes = verifier_items(a_faire, juges, appeler, acquis)
+    for ligne in lignes:
+        if str(ligne["item_id"]) in forces:
+            ligne["force"] = True
+            ligne["horodatage"] = datetime.now(UTC).isoformat(timespec="seconds")
     construction.mkdir(parents=True, exist_ok=True)
     with chemin.open("a", encoding="utf-8", newline="\n") as sortie:
         for ligne in lignes:
@@ -689,6 +709,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--racine", type=Path, default=Path(__file__).resolve().parents[2])
         if nom == "verifier":
             p.add_argument("--juges", default=",".join(DEFAUT_JUGES), help="noms de juges tiers")
+            p.add_argument(
+                "--forcer",
+                default="",
+                help="ITEM_ID[,ITEM_ID...] : rappelle les juges même à empreinte égale ; le "
+                "nouveau verdict s'ajoute au journal et fait foi",
+            )
         else:
             p.add_argument(
                 "--reference",
@@ -704,7 +730,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         juges = [j for j in args.juges.split(",") if j]
         if len(juges) < 2:
             raise ErreurOutil("la contre-vérification croisée exige au moins deux juges")
-        return cmd_verifier(args.racine, args.version, juges)
+        return cmd_verifier(
+            args.racine, args.version, juges, forcer=[f for f in args.forcer.split(",") if f]
+        )
     except ErreurOutil as exc:
         print(f"verifier_jeu_croise : {exc}", file=sys.stderr)
         return 2

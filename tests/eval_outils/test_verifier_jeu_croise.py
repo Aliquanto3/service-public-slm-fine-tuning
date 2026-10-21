@@ -620,3 +620,53 @@ def test_calibrage_dans_la_reference(depot: Path) -> None:
     copie = item("Q-701", mots("k", 30), "https://exemple.invalide/calib")
     sortie = vjc.controler_disjonction([copie], depot, version="dev2")
     assert any("calibrage/Q-301" in c for c in sortie), sortie
+
+
+# --- Story 16.1a : revérification forcée -----------------------------------------------------
+
+
+def test_forcer_rappelle_et_le_plus_recent_fait_foi(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    cible = ITEMS[1]["id"]
+    rejet = {("glm", cible): verdict(coherent=False)}
+    appels: list[tuple[str, str]] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append((juge, identifiant_du(prompt)))
+        return appelant(rejet)(juge, prompt)
+
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    chemin = depot / "eval/construction/dev1/verdicts-croises.jsonl"
+    assert vjc.verdicts_courants(chemin)[cible]["decision"] == "rejete"
+
+    appels.clear()  # sans --forcer : reprise, aucun appel
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler) == 0
+    assert appels == []
+
+    rejet.clear()  # forcé : les deux juges sont rappelés pour cet item seul
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler, forcer=[cible]) == 0
+    assert sorted(appels) == [("deepseek", cible), ("glm", cible)]
+    lignes = [json.loads(x) for x in chemin.read_text(encoding="utf-8").splitlines()]
+    assert len(lignes) == 3  # ancien verdict conservé
+    assert lignes[1]["decision"] == "rejete" and "force" not in lignes[1]
+    assert lignes[2]["decision"] == "retenu" and lignes[2]["force"] is True
+    assert lignes[2]["horodatage"]
+    assert vjc.verdicts_courants(chemin)[cible]["decision"] == "retenu"
+
+
+def test_forcer_identifiant_inconnu_refuse_avant_appel(
+    depot: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(juge)
+        return verdict()
+
+    argv = ["verifier", "--version", "dev1", "--racine", str(depot), "--forcer", "Q-999"]
+    with pytest.raises(vjc.ErreurOutil, match="Q-999"):
+        vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler, forcer=["Q-999"])
+    assert appels == []
+    assert vjc.main(argv) == 2
+    assert "Q-999" in capsys.readouterr().err
