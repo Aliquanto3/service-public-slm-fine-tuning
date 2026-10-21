@@ -13,8 +13,7 @@ dimension = 1024
 taille_bloc = 4096
 # Nombre de passages renvoyés au Harnais et seuil de score sous lequel un passage
 # n'est pas jugé pertinent (appliqué par le Harnais, pas par l'Index).
-# k = 8 depuis la story 16.2 (harnais v2) : lu aussi par l'application.
-k = 8
+k = 5
 seuil_pertinence = 0.5
 
 # Lignes lues par lot pyarrow à la construction.

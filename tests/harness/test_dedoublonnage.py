@@ -61,7 +61,17 @@ def test_extrait_propre_a_chaque_passage() -> None:
     assert sources[0].extrait != sources[1].extrait
 
 
-def test_k_et_version_du_harnais() -> None:
-    assert charger_config_index().k == 8
+def test_coupe_au_mot_quand_un_texte_est_prefixe_de_l_autre() -> None:
+    base = "<mot-factice> " * 10
+    passages = [_page("P1", 1, base + "ABCDE"), _page("P1", 2, base + "ABCDEF fin")]
+    sortie = dedoublonner_prefixes(passages, 20)
+    assert sortie[1].texte == "ABCDEF fin"
+    assert sortie[0] == passages[0]
+
+
+def test_k_de_q_distinct_de_l_index_et_version_du_harnais() -> None:
+    # Q seule passe à 8 passages ; Recherche de données et génération de données gardent 5.
+    assert charger_config_index().k == 5
+    assert charger_config_harnais().recherche.k == 5
+    assert charger_config_harnais().question.passages == 8
     assert VERSION_HARNAIS == 2
-    assert charger_config_harnais().recherche.k == 8

@@ -29,7 +29,8 @@ def traiter(ctx: ContexteTache) -> Iterator[Evenement]:
     passages = borner_passages(
         ctx,
         dedoublonner_prefixes(
-            ctx.recherche.rechercher(question), ctx.config.dedoublonnage.prefixe_min_caracteres
+            ctx.recherche.rechercher(question, k=ctx.config.question.passages),
+            ctx.config.dedoublonnage.prefixe_min_caracteres,
         ),
         lambda liste: ctx.messages_pour(construire_messages(ctx.tache, question, liste)),
     )

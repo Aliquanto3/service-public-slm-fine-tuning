@@ -3,7 +3,8 @@
 `ConfigHarnais` est figée. La story 4.2 la crée ; les stories 4.3 et 4.4 la lisent sans la
 modifier. `recherche.k` et `recherche.seuil_pertinence` ne sont pas dans
 `config/harnais.toml` : ils viennent de `config/index.toml` par `slmsp.index.config`, leur
-source unique (story 2.3).
+source unique (story 2.3). Q demande toutefois son propre nombre de passages, `question.passages`
+(story 16.2).
 """
 
 from __future__ import annotations
@@ -93,6 +94,12 @@ class ConfigDedoublonnage(_Fige):
     prefixe_min_caracteres: int = Field(default=80, ge=1)
 
 
+class ConfigQuestion(_Fige):
+    """Question (story 16.2) : nombre de passages propre à Q, distinct de `recherche.k`."""
+
+    passages: int = Field(default=8, gt=0)
+
+
 class _FichierHarnais(_Fige):
     schema_version: Literal[1]
     outils: ConfigOutils
@@ -101,6 +108,7 @@ class _FichierHarnais(_Fige):
     verification: ConfigVerification = Field(default_factory=ConfigVerification)
     generation: ConfigGeneration = Field(default_factory=ConfigGeneration)
     dedoublonnage: ConfigDedoublonnage = Field(default_factory=ConfigDedoublonnage)
+    question: ConfigQuestion = Field(default_factory=ConfigQuestion)
 
 
 class ConfigHarnais(_Fige):
@@ -113,6 +121,7 @@ class ConfigHarnais(_Fige):
     verification: ConfigVerification = Field(default_factory=ConfigVerification)
     generation: ConfigGeneration = Field(default_factory=ConfigGeneration)
     dedoublonnage: ConfigDedoublonnage = Field(default_factory=ConfigDedoublonnage)
+    question: ConfigQuestion = Field(default_factory=ConfigQuestion)
 
 
 def chemin_config_harnais() -> Path:
@@ -139,6 +148,7 @@ def charger_config_harnais(
         verification=fichier.verification,
         generation=fichier.generation,
         dedoublonnage=fichier.dedoublonnage,
+        question=fichier.question,
         recherche=ConfigRecherche(k=index.k, seuil_pertinence=index.seuil_pertinence),
     )
 
@@ -151,6 +161,7 @@ __all__ = [
     "ConfigHarnais",
     "ConfigModes",
     "ConfigOutils",
+    "ConfigQuestion",
     "ConfigRecherche",
     "ConfigVerification",
     "chemin_config_harnais",

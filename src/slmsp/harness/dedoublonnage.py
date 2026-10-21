@@ -17,14 +17,15 @@ from slmsp.core.ports import Passage
 
 
 def _prefixe_commun(textes: Sequence[str]) -> str:
+    """Plus long préfixe commun, coupé sur une limite de mot (blanc ou fin de texte)."""
     commun = os.path.commonprefix(list(textes))
-    if len(commun) == min(len(t) for t in textes):
-        return commun  # un texte est entièrement le préfixe : coupe stricte plus bas
-    for separateur in ("\n", " "):
-        coupe = commun.rfind(separateur)
-        if coupe > 0:
-            return commun[: coupe + 1]
-    return ""
+    # Le préfixe est gardé entier s'il s'arrête, dans chaque texte, sur un blanc ou sur la
+    # fin du texte ; sinon il est coupé après son dernier blanc (ligne ou espace), y compris
+    # quand un texte est entièrement le préfixe d'un autre (« …ABCDE » / « …ABCDEF fin »).
+    if all(len(t) == len(commun) or t[len(commun)].isspace() for t in textes):
+        return commun
+    coupe = max(commun.rfind("\n"), commun.rfind(" "))
+    return commun[: coupe + 1] if coupe > 0 else ""
 
 
 def dedoublonner_prefixes(passages: Sequence[Passage], prefixe_min: int) -> list[Passage]:

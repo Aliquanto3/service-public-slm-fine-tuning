@@ -58,3 +58,9 @@ max_tokens = 400
 [dedoublonnage]
 # Longueur minimale (caractères) du préfixe commun pour qu'il soit retiré.
 prefixe_min_caracteres = 80
+
+# Question sur une démarche (story 16.2, harnais v2) : nombre de passages demandés à l'Index,
+# propre à Q (le `k` de Q). La Recherche de données et la génération de données gardent `k` de
+# config/index.toml (5).
+[question]
+passages = 8
