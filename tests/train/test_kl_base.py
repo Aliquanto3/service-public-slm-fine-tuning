@@ -181,6 +181,78 @@ def test_normalisation_par_num_items_quand_le_modele_les_recoit() -> None:
     assert accumule._lots_kl[0][1] == pytest.approx(kl)  # journal : moyenne par token
 
 
+def _deplacer_adaptateur(modele: Any) -> None:
+    with torch.no_grad():
+        for nom, p in modele.named_parameters():
+            if "lora_B" in nom:
+                p.normal_(0, 0.5)
+
+
+def test_kl_par_tranches_egale_le_calcul_non_decoupe_valeur_et_gradient() -> None:
+    """Revue 16.6a : tranches de 2 tokens (dernière incomplète) contre logits pleins."""
+    modele = _modele_peft()
+    _deplacer_adaptateur(modele)
+    entrees = _entrees()
+    entrees["labels"] = torch.tensor([[IGNORE, 2, IGNORE, 4, 5, 6]])  # 4 tokens de réponse
+    causal = kl_base.modele_causal(modele)
+    sans = {c: v for c, v in entrees.items() if c != "labels"}
+
+    with torch.no_grad(), modele.disable_adapter():
+        logits_base = modele(**sans).logits
+        etats_base = causal.base_model(**sans)[0]
+    attendu, n_attendu = kl_base.somme_kl(
+        torch, modele(**sans).logits, logits_base, entrees["labels"], temperature=2.0
+    )
+    attendu.backward()
+    grad_attendu = {n: p.grad.clone() for n, p in modele.named_parameters() if p.grad is not None}
+    modele.zero_grad()
+
+    somme, n = kl_base.somme_kl_par_tranches(
+        torch,
+        causal.base_model(**sans)[0],
+        etats_base,
+        entrees["labels"],
+        kl_base.projection_logits(torch, causal),
+        temperature=2.0,
+        taille=3,
+    )
+    somme.backward()
+    assert n == n_attendu == 4 and float(somme) == pytest.approx(float(attendu), rel=1e-5)
+    assert float(somme) > 0 and grad_attendu
+    for nom, grad in grad_attendu.items():
+        assert torch.allclose(dict(modele.named_parameters())[nom].grad, grad, atol=1e-6), nom
+
+
+def test_kl_par_tranches_sans_token_de_reponse() -> None:
+    etats = torch.randn(1, 3, 4)
+    labels = torch.full((1, 3), IGNORE)
+    somme, n = kl_base.somme_kl_par_tranches(torch, etats, etats, labels, lambda h: h)
+    assert n == 0 and float(somme) == 0.0
+
+
+def test_projection_applique_les_echelles_de_la_config() -> None:
+    tete = torch.nn.Linear(2, 3, bias=False)
+    config = SimpleNamespace(logit_scale=2.0, logits_scaling=4.0, final_logit_softcapping=None)
+    modele = SimpleNamespace(get_output_embeddings=lambda: tete, config=config)
+    h = torch.randn(5, 2)
+    projete = kl_base.projection_logits(torch, modele)(h)
+    assert torch.allclose(projete, tete(h) * 2.0 / 4.0)
+    config.final_logit_softcapping = 1.5
+    attendu = 1.5 * torch.tanh(tete(h) * 0.5 / 1.5)
+    assert torch.allclose(kl_base.projection_logits(torch, modele)(h), attendu)
+
+
+def test_pas_de_journal_kl_en_evaluation() -> None:
+    modele = _modele_peft()
+    entraineur, _ = _entraineur(modele)
+    modele.eval()
+    entraineur.compute_loss(modele, _entrees())
+    assert entraineur._lots_kl == []
+    modele.train()
+    entraineur.compute_loss(modele, _entrees())
+    assert len(entraineur._lots_kl) == 1
+
+
 def test_log_sans_perte_transmis_tel_quel() -> None:
     entraineur, lignes = _entraineur(_modele_peft())
     entraineur.log({"train_runtime": 1.0})
@@ -202,7 +274,7 @@ def test_defauts_et_refus_hors_qlora() -> None:
             _config(**valeur)
 
 
-def test_arguments_inchanges_sans_kl_et_perte_nll_avec(tmp_path: Path) -> None:
+def test_arguments_identiques_avec_et_sans_kl(tmp_path: Path) -> None:
     plan = methodes.plan_methode("qlora")
     sans = methodes.arguments_entrainement(
         _config(), plan, dossier_checkpoints=tmp_path, nb_exemples=4
@@ -214,7 +286,7 @@ def test_arguments_inchanges_sans_kl_et_perte_nll_avec(tmp_path: Path) -> None:
         _config(kl_base=0.1), plan, dossier_checkpoints=tmp_path, nb_exemples=4
     )
     assert "loss_type" not in sans and sans == explicite
-    assert avec == {**sans, "loss_type": "nll"}
+    assert avec == sans  # revue 16.6a : la KL garde l'entropie croisée `chunked_nll`
 
 
 def _creer(pile, plan, **kw):
@@ -260,9 +332,9 @@ def test_run_avec_kl_consigne_au_manifeste(projet, pile) -> None:
     hp = run.manifeste.config["toml"]["hyperparametres"]
     assert (hp["kl_base"], hp["kl_temperature"]) == (0.25, 2.0)
     entraineur = pile.trainers[-1]
-    assert entraineur.kl_base == 0.25 and entraineur.args.loss_type == "nll"
+    assert entraineur.kl_base == 0.25
     demarrage = json.loads((dossier / "entrainement.jsonl").read_text(encoding="utf-8"))
-    assert demarrage["arguments"]["loss_type"] == "nll"
+    assert demarrage["arguments"]["loss_type"] == "nll"  # Granite factice, pas la KL
     entraineur._journal({"evenement": "perte", "pas": 1, "kl": 0.0})  # journal → metriques
     assert {"evenement": "perte", "pas": 1, "kl": 0.0} in run.lire_jsonl("metriques.jsonl")
 

@@ -173,8 +173,6 @@ def arguments_entrainement(
         if cle in arguments:
             raise ConfigurationInvalide(f"argument d'entraînement spécifique en conflit : {cle}")
         arguments[cle] = valeur
-    if hp.kl_base > 0:  # la KL lit les logits du modèle : perte `nll` (pas `chunked_nll`)
-        arguments["loss_type"] = "nll"
     return arguments
 
 
