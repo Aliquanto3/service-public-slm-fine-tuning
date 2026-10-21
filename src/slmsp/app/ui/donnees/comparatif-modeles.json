@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "genere_le": "2026-10-21T07:52:54+00:00",
-  "commit": "6162de04104ca6f7674be103d5a7e7c5380114ad",
+  "genere_le": "2026-10-21T09:04:28+00:00",
+  "commit": "933cdcdbea030997b67d0d682b66e75d320a8bb6",
   "jeu_version": "dev1",
   "jeu_statut": "relu-llm",
   "juge_principal": "glm",
@@ -24,13 +24,15 @@
   "avertissements": [
     "Jeu de développement : 159 items fictifs rédigés pour le projet (statut relu-llm), pas une mesure sur des demandes réelles.",
     "Notes attribuées par le juge glm ; elles ne se comparent qu'entre modèles notés sur le même jeu par le même juge.",
-    "Bruit d'items : ±4,4 à ±5,4 points sur la Qualité (IC 95 %) ; un écart plus petit que son IC n'est pas distinguable du bruit.",
+    "Bruit d'items : ±4,5 à ±5,4 points sur la Qualité (IC 95 %) ; un écart plus petit que son IC n'est pas distinguable du bruit.",
     "Vitesses du poste : mesurées sur la machine de développement, pas sur le PC cible.",
     "Vitesses du cloud : mesurées depuis le poste de développement, elles dépendent du réseau et de la charge de l'hébergeur.",
     "Coûts : API seulement ; coût matériel et énergie du poste non chiffrés.",
-    "MiniCPM5-2B (base) : 1 item(s) non noté(s) (erreur du juge ou de génération), exclus du score.",
-    "Qwen3.5-0.8B (base) : 1 item(s) non noté(s) (erreur du juge ou de génération), exclus du score.",
-    "jeu de développement (relu-llm) : comparaison pour décider, jamais une mesure finale"
+    "Qwen3.5-0.8B (base) : 1 item(s) non noté(s) (erreur du juge ou de génération), exclus de son score.",
+    "jeu de développement (relu-llm) : comparaison pour décider, jamais une mesure finale",
+    "Écart de Qwen3.5-0.8B (base) à la référence : 1 item(s) non noté(s) dans l'un des deux runs, retiré(s) de l'appariement.",
+    "tâche CR : 18 items communs sur [19, 19] par run",
+    "MiniCPM5-2B (base), CR : 75.3 sur items communs, 73.6 dans scores.json"
   ],
   "modeles": [
     {
@@ -42,12 +44,12 @@
       "hebergement": "Poste de l'Agent",
       "note": "Modèle de référence du comparatif.",
       "qualite": {
-        "score": 54.5,
+        "score": 54.3,
         "bruit_items": 4.5,
         "taches": {
           "Q": 15.0,
           "RD": 74.8,
-          "CR": 75.3,
+          "CR": 73.6,
           "LC": 50.0,
           "CO": 72.1,
           "RE": 58.5,
@@ -68,13 +70,14 @@
         "premier_token_ms": 708.0,
         "ram_max_go": 4.12,
         "machine": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD ; 16 cœurs ; Windows-11-10.0.26200-SP0 ; CPU, 4 threads, q4_k_m",
-        "appels": null
+        "appels": null,
+        "mention": ""
       },
       "runs": {
-        "notation": "20261020-165745-minicpm5-2b-afd3",
+        "notation": "20261021-095813-minicpm5-2b-47d5",
         "generation": null,
         "mesure": "20261021-023836-h-ram-f89e",
-        "date_notation": "2026-10-20"
+        "date_notation": "2026-10-21"
       }
     },
     {
@@ -87,7 +90,7 @@
       "note": "",
       "qualite": {
         "score": 36.8,
-        "bruit_items": 4.4,
+        "bruit_items": 4.6,
         "taches": {
           "Q": 5.0,
           "RD": 54.3,
@@ -102,45 +105,45 @@
       "ecart_reference": {
         "qualite": {
           "ecart": -17.65,
-          "ic_bas": -23.13,
-          "ic_haut": -11.09,
+          "ic_bas": -23.22,
+          "ic_haut": -10.68,
           "p_positif": 0.0
         },
         "taches": {
           "Q": {
             "ecart": -10.0,
             "ic_bas": -30.0,
-            "ic_haut": 10.0,
-            "p_positif": 0.093
+            "ic_haut": 5.12,
+            "p_positif": 0.087
           },
           "RD": {
             "ecart": -20.51,
-            "ic_bas": -35.56,
-            "ic_haut": -5.08,
-            "p_positif": 0.004
+            "ic_bas": -35.16,
+            "ic_haut": -5.0,
+            "p_positif": 0.003
           },
           "CR": {
             "ecart": -35.58,
-            "ic_bas": -44.83,
-            "ic_haut": -25.25,
+            "ic_bas": -44.7,
+            "ic_haut": -24.91,
             "p_positif": 0.0
           },
           "LC": {
             "ecart": -15.0,
             "ic_bas": -35.0,
             "ic_haut": 10.0,
-            "p_positif": 0.098
+            "p_positif": 0.113
           },
           "CO": {
             "ecart": 2.77,
-            "ic_bas": -5.34,
-            "ic_haut": 10.79,
-            "p_positif": 0.75
+            "ic_bas": -5.36,
+            "ic_haut": 11.06,
+            "p_positif": 0.736
           },
           "RE": {
             "ecart": -30.4,
-            "ic_bas": -42.17,
-            "ic_haut": -17.69,
+            "ic_bas": -42.13,
+            "ic_haut": -19.37,
             "p_positif": 0.0
           },
           "CT": {
@@ -153,7 +156,7 @@
             "ecart": -20.0,
             "ic_bas": -50.0,
             "ic_haut": 10.0,
-            "p_positif": 0.078
+            "p_positif": 0.069
           }
         }
       },
@@ -195,9 +198,9 @@
       },
       "ecart_reference": {
         "qualite": {
-          "ecart": -11.75,
-          "ic_bas": -17.3,
-          "ic_haut": -5.11,
+          "ecart": -11.53,
+          "ic_bas": -17.03,
+          "ic_haut": -4.96,
           "p_positif": 0.0
         },
         "taches": {
@@ -214,9 +217,9 @@
             "p_positif": 0.243
           },
           "CR": {
-            "ecart": -27.27,
-            "ic_bas": -40.36,
-            "ic_haut": -14.43,
+            "ecart": -25.53,
+            "ic_bas": -37.49,
+            "ic_haut": -13.64,
             "p_positif": 0.0
           },
           "LC": {
@@ -289,10 +292,10 @@
       },
       "ecart_reference": {
         "qualite": {
-          "ecart": 0.17,
-          "ic_bas": -5.51,
-          "ic_haut": 6.94,
-          "p_positif": 0.585
+          "ecart": 0.38,
+          "ic_bas": -5.21,
+          "ic_haut": 7.11,
+          "p_positif": 0.613
         },
         "taches": {
           "Q": {
@@ -308,10 +311,10 @@
             "p_positif": 0.968
           },
           "CR": {
-            "ecart": -6.14,
-            "ic_bas": -20.04,
-            "ic_haut": 10.08,
-            "p_positif": 0.22
+            "ecart": -4.4,
+            "ic_bas": -17.38,
+            "ic_haut": 11.01,
+            "p_positif": 0.282
           },
           "LC": {
             "ecart": -25.0,
@@ -383,9 +386,9 @@
       },
       "ecart_reference": {
         "qualite": {
-          "ecart": 17.15,
-          "ic_bas": 11.77,
-          "ic_haut": 23.71,
+          "ecart": 17.37,
+          "ic_bas": 12.0,
+          "ic_haut": 23.86,
           "p_positif": 1.0
         },
         "taches": {
@@ -402,10 +405,10 @@
             "p_positif": 0.975
           },
           "CR": {
-            "ecart": 11.18,
-            "ic_bas": -1.77,
-            "ic_haut": 24.14,
-            "p_positif": 0.96
+            "ecart": 12.92,
+            "ic_bas": 1.58,
+            "ic_haut": 24.7,
+            "p_positif": 0.986
           },
           "LC": {
             "ecart": -20.0,
@@ -441,7 +444,7 @@
       },
       "cout": {
         "cout_api_eur": null,
-        "eur_pour_1000_demandes": 1.0,
+        "eur_pour_1000_demandes": 1.16,
         "prix_mtok": {
           "modele_id": "qwen/qwen3.6-27b",
           "devise": "USD",
@@ -449,7 +452,7 @@
           "sortie": 2.0,
           "date_releve": "2026-10-21"
         },
-        "mention": "coût réel moyen des appels de génération du jeu, sur 159 demandes ; juge non compris"
+        "mention": "coût réel par demande, relances et appels d'outils compris : 203 appels facturés pour 159 demandes notées ; génération seule, juge non compris"
       },
       "vitesse": {
         "origine": "cloud",
@@ -457,7 +460,8 @@
         "premier_token_ms": 557.0,
         "ram_max_go": null,
         "machine": "poste de développement, via le réseau",
-        "appels": 201
+        "appels": 201,
+        "mention": "médianes sur les 201 appels réussis du run (relances et appels d'outils compris), mesurées depuis le poste de développement"
       },
       "runs": {
         "notation": "20261021-094134-distant-qwen3.6-27b-fc13",
