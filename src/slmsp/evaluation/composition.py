@@ -15,7 +15,8 @@ Un run routé peut être partiel (story 16.4) : il ne couvre que les Tâches qu'
 chacune, sa liste d'items doit égaler celle du run par défaut (provenance par Tâche dans
 `config.provenance_par_tache`, avec l'indicateur `partiel`).
 
-Refus (`ErreurComposition`, aucun run écrit) : autre statut, source déjà composée, jeu ou
+Refus (`ErreurComposition`, aucun run écrit) : autre statut, run par défaut ne couvrant pas
+toutes les Tâches du jeu, source déjà composée, jeu ou
 version différents, liste d'items absente ou, pour une Tâche routée, différente, SHA de grille
 absent ou différent, juge principal (modèle, fournisseur, effort, mode d'appel) différent,
 SHA des prompts de Tâche (entrée `taches` du run de génération) différents.
@@ -140,6 +141,12 @@ def composer(
     jeu = lire_jeu(str(ref["jeu_version"]), base)
     code_de = {i.id: i.code for i in jeu.items}
     presentes = {code_de[i] for i in ref["items"] if i in code_de}
+    manquantes = sorted(set(code_de.values()) - presentes)
+    if manquantes:
+        raise ErreurComposition(
+            f"run par défaut {defaut} partiel : tâches du jeu absentes ({', '.join(manquantes)}), "
+            "composition refusée"
+        )
 
     def items_de(rid: str, tache: str) -> list[str]:
         return [i for i in items_sources[rid] if code_de.get(i) == tache]

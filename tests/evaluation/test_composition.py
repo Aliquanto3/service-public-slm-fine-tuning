@@ -265,9 +265,14 @@ def test_run_route_partiel_accepte_et_provenance(notations: tuple[Path, str, str
     provenance = run.manifeste.config["provenance_par_tache"]
     assert provenance["CR"] == {"run": b, "partiel": True}
     assert provenance["Q"] == {"run": a, "partiel": False}
-    assert run.manifeste.config["items"] == list(ITEMS_8) or sorted(
-        run.manifeste.config["items"]
-    ) == sorted(ITEMS_8)
+    assert sorted(run.manifeste.config["items"]) == sorted(ITEMS_8)
+
+
+def test_run_par_defaut_partiel_refuse(notations: tuple[Path, str, str]) -> None:
+    depot, a, b = notations
+    _restreindre(a, depot, {"CR-001"})
+    with pytest.raises(composition.ErreurComposition, match="par défaut"):
+        composition.composer({"CR": b}, a, racine=depot)
 
 
 def test_run_route_partiel_tache_non_couverte_refusee(
