@@ -69,8 +69,20 @@ OPTIONS_IGNOREES: Final = frozenset({"chat_template_kwargs"})
 """Options du chat template local, sans objet pour une API (jamais transmises : OVH refuse)."""
 MAX_TOKENS_DEFAUT: Final = 1024
 DELAIS_EXTERNE: Final = DelaisAppel(connexion=10.0, lecture=60.0, total=300.0)
-CLES_INTERDITES: Final = frozenset({"model", "messages", "tools", "stream", "n", "max_tokens"})
-"""Clés que `parametres_supplementaires` ne peut pas remplacer."""
+CLES_INTERDITES: Final = frozenset(
+    {
+        "model",
+        "messages",
+        "tools",
+        "stream",
+        "n",
+        "max_tokens",
+        "max_completion_tokens",
+        "max_output_tokens",
+    }
+)
+"""Clés que `parametres_supplementaires` ne peut pas remplacer (longueur et nombre de réponses :
+le pire cas du plafond repose sur `max_tokens`)."""
 TAILLE_MAX_PARAMETRES: Final = 2048
 
 MOTIFS: Final = frozenset(
@@ -136,6 +148,8 @@ class EtatFlux:
     modele: str | None = None
     erreur: tuple[str, str] | None = None
     """`(code, message)` : `erreur_flux`, `flux_invalide`, ou celui d'un `controle`."""
+    caracteres_raisonnement: int = 0
+    """Taille du raisonnement reçu (jamais émis) : compté dans l'estimation sans usage."""
 
     def appels_natifs(self) -> list[AppelOutil | AppelNonConforme]:
         return [appel_natif(self.appels[i]) for i in sorted(self.appels)]
@@ -195,9 +209,10 @@ def lire_flux(
                 delta = choix.get("delta") or {}
                 if not isinstance(delta, dict):
                     raise TypeError("delta non objet")
-                if etat.premier is None and (
-                    delta.get("reasoning") or delta.get("reasoning_content")
-                ):
+                raisonnement = delta.get("reasoning") or delta.get("reasoning_content")
+                if isinstance(raisonnement, str):
+                    etat.caracteres_raisonnement += len(raisonnement)
+                if etat.premier is None and raisonnement:
                     etat.premier = horloge()  # raisonnement : compté, jamais émis
                 contenu = delta.get("content")
                 if isinstance(contenu, str) and contenu:
@@ -479,7 +494,7 @@ class ClientOpenAI:
     def _clore(self, suivi: _Suivi, debut: float) -> None:
         """Écrit la mesure (une seule fois) et régularise la réservation au coût retenu.
 
-        Réponse complète : usage renvoyé, sinon estimation (caractères ÷ 3). Flux ouvert puis
+        Réponse complète : usage renvoyé, sinon estimation (caractères ÷ 2,5). Flux ouvert puis
         coupé, en erreur ou arrêté : estimation, `interrompu`. Aucune réponse (refus, HTTP,
         connexion) : 0 token, 0 €.
         """
@@ -495,7 +510,7 @@ class ClientOpenAI:
             if tokens is None:
                 tokens = (
                     estimer_tokens(suivi.caracteres_entree),
-                    estimer_tokens(suivi.caracteres_sortie),
+                    estimer_tokens(suivi.total_sortie()),
                 )
         assert tokens is not None
         cout = self.tarif.cout(*tokens) if self.tarif is not None else None
@@ -527,6 +542,7 @@ class ClientOpenAI:
 
     def _lire(self, reponse: Any, debut: float, suivi: _Suivi) -> Iterator[Evenement]:
         etat = EtatFlux()
+        suivi.etat = etat  # raisonnement et appels d'outils comptés même si le flux est coupé
 
         def premier() -> None:
             if suivi.premier_ms is None and etat.premier is not None:
@@ -538,9 +554,6 @@ class ClientOpenAI:
             yield jeton
         self._mesurer(debut)
         premier()
-        suivi.caracteres_sortie += sum(
-            len(a["nom"]) + len(a["arguments"]) for a in etat.appels.values()
-        )
         if etat.erreur is not None or etat.raison_finale == "error":
             suivi.motif = "reponse-invalide"
             raise EchecAppel(suivi.motif)
@@ -572,6 +585,16 @@ class _Suivi:
     motif: str | None = None
     reservation: Any = None
     clos: bool = False
+    etat: EtatFlux | None = None
+
+    def total_sortie(self) -> int:
+        """Caractères de sortie : texte émis, raisonnement (jamais émis) et appels d'outils."""
+        total = self.caracteres_sortie
+        if self.etat is not None:
+            total += self.etat.caracteres_raisonnement + sum(
+                len(a["nom"]) + len(a["arguments"]) for a in self.etat.appels.values()
+            )
+        return total
 
 
 __all__ = [

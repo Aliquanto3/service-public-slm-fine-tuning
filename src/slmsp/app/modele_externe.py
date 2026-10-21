@@ -195,6 +195,19 @@ class Observabilite:
     tarif: Callable[[dict[str, Any]], Tarif | None] = tarif_saisi
 
 
+class _PlafondFerme:
+    """Plafond sans compteur : toute réservation est refusée (appel jamais envoyé)."""
+
+    def reserver(self, hote: str, modele: str, montant: float) -> None:
+        return None
+
+    def regulariser(self, jeton: Any, cout: float) -> None:
+        return None
+
+
+PLAFOND_FERME: Final = _PlafondFerme()
+
+
 def client_externe(
     entree: dict[str, Any],
     cle: SecretStr | None,
@@ -206,10 +219,15 @@ def client_externe(
 ) -> ClientOpenAI:
     """`ClientOpenAI` de l'entrée, dont le client HTTP passe par la passerelle `dediee`."""
     http = dediee.client(PROFIL, transport_interne=transport_interne, delais_appel=DELAIS_EXTERNE)
-    if observabilite is not None:
+    if observabilite is not None and observabilite.plafond is not None:
         options.setdefault("observateur", observabilite.observateur)
         options.setdefault("plafond", observabilite.plafond)
         options.setdefault("tarif", observabilite.tarif(entree))
+    else:
+        # Fail-closed (revue 17.6) : sans compteur de dépense, aucun appel externe ne part.
+        options.setdefault("observateur", getattr(observabilite, "observateur", None))
+        options["plafond"] = PLAFOND_FERME
+        options["tarif"] = None
     return ClientOpenAI(
         http,
         entree["url_base"],

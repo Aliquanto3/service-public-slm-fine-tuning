@@ -119,8 +119,24 @@ def test_usage_absent_estime() -> None:
     obs = Observateur()
     list(client(Faux(sse("<abcdef>")), observateur=obs, tarif=TARIF).generer(MESSAGES))
     (m,) = obs.mesures
-    assert m.estime and m.tokens_sortie == 3  # 8 caractères ÷ 3, arrondi au-dessus
+    assert m.estime and m.tokens_sortie == 4  # 8 caractères ÷ 2,5, arrondi au-dessus
     assert m.tokens_entree > 0 and m.cout_eur is not None
+
+
+def test_usage_absent_raisonnement_compte() -> None:
+    """Revue 17.6 : le raisonnement (jamais émis) compte dans l'estimation de la sortie."""
+    raisonnement = {"index": 0, "delta": {"reasoning": "<pensee-12>"}}
+    contenu = {"index": 0, "delta": {"reasoning_content": "<p2>", "content": "<abcdef>"}}
+    fin = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    corps = "\n\n".join(
+        f"data: {json.dumps(m)}" for m in ({"choices": [raisonnement]}, {"choices": [contenu]}, fin)
+    )
+    obs = Observateur()
+    faux = Faux((corps + "\n\ndata: [DONE]\n\n").encode("utf-8"))
+    list(client(faux, observateur=obs, tarif=TARIF).generer(MESSAGES))
+    (m,) = obs.mesures
+    # 11 + 4 caractères de raisonnement + 8 de contenu = 23 ÷ 2,5 = 9,2 -> 10
+    assert m.estime and m.tokens_sortie == 10
 
 
 def test_mesure_ecrite_avant_fin_et_flux_interrompu() -> None:
@@ -200,7 +216,7 @@ def test_usage_demande_par_preset_et_cles_interdites() -> None:
     assert "stream_options" not in ajouts_requete(PRESETS["generique"], "h", {})
     generique = ajouts_requete(PRESETS["generique"], "h", {}, usage_flux=True)
     assert generique["stream_options"] == {"include_usage": True}
-    for cle in ("n", "max_tokens"):
+    for cle in ("n", "max_tokens", "max_completion_tokens", "max_output_tokens"):
         with pytest.raises(ValueError):
             valider_parametres({cle: 2})
 
@@ -223,5 +239,5 @@ def test_client_llama_mesure_locale() -> None:
 
 
 def test_tarif_pire_cas() -> None:
-    # 30 caractères -> 10 tokens -> × 1,25 = 13 ; 100 tokens de sortie ; 2 tentatives.
-    assert Tarif(1.0, 2.0).pire_cas(30, 100, 2) == pytest.approx(2 * (13 + 200) / 1e6)
+    # 30 caractères -> ÷ 2,5 = 12 tokens -> × 1,25 = 15 ; 100 tokens de sortie ; 2 tentatives.
+    assert Tarif(1.0, 2.0).pire_cas(30, 100, 2) == pytest.approx(2 * (15 + 200) / 1e6)

@@ -26,9 +26,12 @@ from slmsp.app.observabilite import (
     cellule_sure,
     charger_impacts,
     details_echange,
+    energie_gpu_par_token,
     exporter_csv,
     impact_externe,
     impact_local,
+    latence_par_token,
+    nombre_gpu,
     resolveur_tarifs,
     tarif_config,
 )
@@ -80,18 +83,37 @@ def mesure(**champs: Any) -> MesureAppel:
     return MesureAppel(**valeurs)
 
 
+def test_energie_gpu_ecologits_pour_27_milliards() -> None:
+    """f_E d'EcoLogits (relevé du 2026-10-21) : 1,17e-6 × exp(-1,12e-2 × 64) × 27 + 4,05e-5."""
+    g = charger_impacts().gpu
+    assert energie_gpu_par_token(g, 27) == pytest.approx(5.5926e-5, rel=1e-4)
+    assert latence_par_token(g, 27) == pytest.approx(0.057674, rel=1e-6)
+    assert [nombre_gpu(g, p) for p in (24, 27, 70, 119, 400)] == [1, 1, 4, 4, 16]
+
+
 def test_impacts_valeurs_calculees_a_la_main() -> None:
     impacts = charger_impacts()
-    # 100 tokens, Qwen3.6-27B (27 milliards actifs, 1 GPU), OVH (FRA, PUE 1,26), durée 5 s :
-    # E_gpu = 100 × (8,91e-5 × 27 + 1,43e-3) = 0,38357 Wh ; latence = 100 × (8,02e-4 × 27 +
-    # 2,23e-2) = 4,3954 s ; serveur = 4,3954 / 3600 × 1200 × 1/8 = 0,183142 Wh ;
-    # E = 1,26 × (0,183142 + 0,38357) = 0,714057 Wh ; CO2e = 0,714057 / 1000 × 52 g.
-    i = impact_externe(impacts, "ovh", "Qwen3.6-27B", 100, 5000)
+    # Qwen3.6-27B (dense 27 Md, 1 GPU : 1,2 × 27 × 2 = 64,8 Go), OpenRouter (USA, PUE 1,2),
+    # 300 tokens de sortie, 3 s mesurées :
+    # E_gpu = 300 × 5,59258e-5 = 0,0167777 Wh ; hors GPU = 3 / 3600 × 1200 × 1/8 / 64
+    # = 0,00195313 Wh ; E = 1,2 × (0,00195313 + 0,0167777) = 0,0224770 Wh ;
+    # CO2e = 0,0224770 / 1000 × 369 = 0,00829403 g.
+    i = impact_externe(impacts, "openrouter", "qwen/qwen3.6-27b", 300, 3000)
     assert i is not None
-    assert i.energie_wh == pytest.approx(0.714057, rel=1e-5)
-    assert i.co2e_g == pytest.approx(0.714057 / 1000 * 52, rel=1e-5)
-    assert i.energie_wh_bas < i.energie_wh < i.energie_wh_haut
+    assert i.energie_wh == pytest.approx(0.0224770, rel=1e-5)
+    assert i.co2e_g == pytest.approx(0.00829403, rel=1e-5)
+    # Bas : PUE 1,1, 3 s ; haut : PUE 1,4, latence modélisée 300 × 0,057674 = 17,30 s.
+    assert i.energie_wh_bas == pytest.approx(0.0206039, rel=1e-5)
+    assert i.energie_wh_haut == pytest.approx(0.0392591, rel=1e-5)
     assert impact_externe(impacts, "ovh", "<modele-inconnu>", 100, 5000) is None
+    # Mistral Small 4 : 119 Md au total (4 GPU), actifs inconnus 6 à 24 Md (centre 15),
+    # API Mistral (FRA, PUE 1,16) : la fourchette porte l'incertitude des paramètres actifs.
+    m = impact_externe(impacts, "mistral", "mistral-small-latest", 300, 3000)
+    assert m is not None
+    assert m.energie_wh == pytest.approx(0.0773678, rel=1e-5)
+    assert m.energie_wh_bas == pytest.approx(0.0665786, rel=1e-5)
+    assert m.energie_wh_haut == pytest.approx(0.151932, rel=1e-5)
+    assert m.co2e_g == pytest.approx(0.0773678 / 1000 * 52, rel=1e-5)
     # Local : 25 W × 10 s = 0,069444 Wh, mix France.
     local = impact_local(impacts, 25, 10_000)
     assert local is not None and local.energie_wh == pytest.approx(25 * 10 / 3600)
@@ -185,6 +207,7 @@ def test_agregats_et_details() -> None:
 def test_export_csv_protege_et_sans_contenu() -> None:
     assert cellule_sure("=1+1") == "'=1+1" and cellule_sure("@x") == "'@x"
     assert cellule_sure("-a") == "'-a" and cellule_sure("+a") == "'+a"
+    assert cellule_sure("\t=1") == "'\t=1" and cellule_sure("\r=1") == "'\r=1"
     assert cellule_sure("Qwen3.6-27B") == "Qwen3.6-27B" and cellule_sure(3) == 3
     texte = exporter_csv([{**mesure(modele="=HYPERLINK()").__dict__}], COLONNES_MESURE)
     lignes = list(csv.reader(io.StringIO(texte), delimiter=";"))

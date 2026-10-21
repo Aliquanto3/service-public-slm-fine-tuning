@@ -1,7 +1,7 @@
 """Mesure de chaque appel LLM et plafond de dépense (story 17.6, amendements 2 et 3).
 
 - `MesureAppel` : ce qu'un client relève d'un appel (tokens, durée, premier token, coût),
-  **sans** texte de demande ni de réponse, ni clé. `estime` : tokens estimés (caractères ÷ 3)
+  **sans** texte de demande ni de réponse, ni clé. `estime` : tokens estimés (caractères ÷ 2,5)
   faute d'usage renvoyé ; `interrompu` : flux coupé, erreur après le premier jeton ou arrêt.
 - `ObservateurAppels` : reçoit une mesure par appel (branché dans `ClientOpenAI._appel` et
   dans le flux de `ClientLlama`) ; une erreur de l'observateur n'interrompt jamais l'appel.
@@ -23,7 +23,8 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 LOGGER: Final = logging.getLogger("slmsp.inference.mesures")
-CARACTERES_PAR_TOKEN: Final = 3
+CARACTERES_PAR_TOKEN: Final = 2.5
+"""Diviseur prudent de l'estimation (revue 17.6 : ÷ 2,5 plutôt que ÷ 3, plus de tokens comptés)."""
 MAJORATION_ENTREE: Final = 1.25
 """Majoration de l'entrée estimée pour le pire cas (amendement 3)."""
 TOKENS_PAR_UNITE: Final = 1_000_000
@@ -50,8 +51,8 @@ def contexte_courant() -> tuple[str | None, str | None]:
 
 
 def estimer_tokens(caracteres: int) -> int:
-    """Estimation grossière : caractères ÷ 3, arrondi au-dessus."""
-    return -(-max(0, caracteres) // CARACTERES_PAR_TOKEN)
+    """Estimation prudente : caractères ÷ 2,5, arrondi au-dessus."""
+    return math.ceil(max(0, caracteres) / CARACTERES_PAR_TOKEN)
 
 
 def caracteres_entree(corps: Mapping[str, Any]) -> int:

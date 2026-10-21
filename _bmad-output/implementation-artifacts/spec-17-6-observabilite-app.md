@@ -64,3 +64,13 @@ Reports :
 - `tests/app/ui/test_socle_statique.py::test_aucun_innerhtml_dans_les_composants_et_vues` échoue déjà sur main (commentaire de `vues/modeles.js`, story 17.5b), hors zone.
 - Tokens de raisonnement non comptés dans l'estimation quand l'usage manque (texte de raisonnement non émis).
 - La restauration d'un résultat de rédaction (rejeu) ne restitue pas la ligne « Détails ».
+
+## Revue
+Détail : `revue-17-6.md`.
+- medium · corrigé · `max_completion_tokens`, `max_output_tokens` interdits dans `parametres_supplementaires`.
+- medium · corrigé · raisonnement et appels d'outils comptés dans l'estimation de sortie, même flux coupé.
+- medium · corrigé · impact réaligné sur EcoLogits (ecologits.ai/latest/methodology/llm_inference, relevé du 2026-10-21) ; Mistral Small 4 à 119 Md, actifs 6 à 24 Md à vérifier ; PUE Mistral 1,16, autres 1,20.
+- low · corrigé · estimation des tokens à ÷ 2,5 (majoration 1,25 du pire cas conservée).
+- low · corrigé · CSV : tabulation et retour chariot protégés.
+- low · corrigé · client externe sans compteur de dépense : fail-closed (`tarif-inconnu`).
+- info · rejeté · échec de `test_budgets_du_depot_imputent_par_fournisseur`, présent sur main.

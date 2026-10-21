@@ -10,19 +10,24 @@
 - Coût : tarif de `config/tarifs.toml` (seule source de prix, en USD convertis au taux
   `taux_usd_eur`) ou, pour le preset `generique`, tarif saisi dans les Paramètres. Local :
   0 € (« pas de coût d'API »). Modèle sans tarif : coût inconnu (`None`), jamais 0.
-- Impact (`config/impacts.toml`) : formules de la phase d'usage d'EcoLogits, réimplémentées
-  (pas de dépendance à `ecologits`, amendement 7). Externe, par appel :
+- Impact (`config/impacts.toml`) : phase d'usage d'EcoLogits, page « Methodology > LLM
+  inference » (https://ecologits.ai/latest/methodology/llm_inference/, relevée le 2026-10-21),
+  réimplémentée (pas de dépendance à `ecologits`, amendement 7). Externe, par appel :
 
-      n_gpu    = ⌈facteur_memoire × P_totaux × bits / 8 / memoire_go⌉
-      E_gpu    = tokens_sortie × (alpha_E × P_actifs + beta_E)                      (Wh)
-      latence  = tokens_sortie × (alpha_L × P_actifs + beta_L)                      (s)
-      E_serv   = latence / 3600 × puissance_serveur × n_gpu / gpus_par_serveur      (Wh)
-      E        = PUE × (E_serv + n_gpu × E_gpu)
-      CO2e     = E / 1000 × intensité de la zone de l'hébergeur                     (g)
+      f_E       = alpha_E × exp(beta_E × B) × P_actifs + gamma_E         (Wh / token, B = 64)
+      E_gpu     = tokens_sortie × f_E                                     (Wh)
+      ΔT        = durée mesurée de l'appel ; repli : tokens_sortie × f_L,
+                  f_L = alpha_L × P_actifs + beta_L × B + gamma_L         (s / token)
+      M         = facteur_memoire × P_totaux × bits / 8                   (Go)
+      n_gpu     = puissance de 2 ≥ ⌈M / memoire_go⌉
+      E_horsgpu = ΔT / 3600 × puissance_serveur × n_gpu / gpus_par_serveur / B   (Wh)
+      E         = PUE × (E_horsgpu + n_gpu × E_gpu)
+      CO2e      = E / 1000 × intensité de la zone de l'hébergeur         (g)
 
-  Valeur centrale : latence = min(latence modélisée, durée mesurée), PUE nominal. Fourchette :
-  basse avec la même latence et `pue_bas`, haute avec max(latence modélisée, durée mesurée)
-  et `pue_haut`. Local : puissance CPU moyenne (réglable, 25 W par défaut) × durée de l'appel,
+  Valeur centrale : P_actifs, ΔT mesurée (sinon modélisée), PUE nominal. Fourchette : basse
+  avec `parametres_actifs_bas`, min(ΔT mesurée, modélisée) et `pue_bas` ; haute avec
+  `parametres_actifs_haut`, max(ΔT mesurée, modélisée) et `pue_haut`. Fabrication du matériel
+  hors périmètre. Local : puissance CPU moyenne (réglable, 25 W par défaut) × durée de l'appel,
   au mix France ; fourchette ×`facteur_bas` à ×`facteur_haut` (poste non instrumenté).
   Paramètres du modèle ou zone inconnus : impact « non estimé » (`None`).
 """
@@ -34,7 +39,7 @@ import io
 import logging
 import math
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -59,7 +64,7 @@ PUISSANCE_MIN_W: Final = 1.0
 PUISSANCE_MAX_W: Final = 500.0
 MOTIFS_SAUT: Final = frozenset({"plafond-atteint", "tarif-inconnu"})
 TAILLE_DERNIERS: Final = 20
-CARACTERES_FORMULE: Final = ("=", "+", "-", "@")
+CARACTERES_FORMULE: Final = ("=", "+", "-", "@", "\t", "\r")
 MENTION_LOCAL: Final = "pas de coût d'API ; matériel et énergie du poste non facturés"
 
 
@@ -68,9 +73,12 @@ MENTION_LOCAL: Final = "pas de coût d'API ; matériel et énergie du poste non 
 
 class ParametresGpu(ModeleConfig):
     energie_alpha_wh: float = Field(ge=0)
-    energie_beta_wh: float
+    energie_beta: float
+    energie_gamma_wh: float = Field(ge=0)
     latence_alpha_s: float = Field(ge=0)
-    latence_beta_s: float
+    latence_beta_s: float = Field(ge=0)
+    latence_gamma_s: float = Field(ge=0)
+    taille_lot: int = Field(gt=0)
     memoire_go: float = Field(gt=0)
     bits: int = Field(gt=0)
     facteur_memoire: float = Field(gt=0)
@@ -95,7 +103,17 @@ class Hebergeur(ModeleConfig):
 class ParametresModele(ModeleConfig):
     parametres_totaux: float = Field(gt=0)
     parametres_actifs: float = Field(gt=0)
+    parametres_actifs_bas: float | None = Field(default=None, gt=0)
+    parametres_actifs_haut: float | None = Field(default=None, gt=0)
     note: str = ""
+
+    @property
+    def actifs_bas(self) -> float:
+        return min(self.parametres_actifs_bas or self.parametres_actifs, self.parametres_actifs)
+
+    @property
+    def actifs_haut(self) -> float:
+        return max(self.parametres_actifs_haut or self.parametres_actifs, self.parametres_actifs)
 
 
 class ParametresLocal(ModeleConfig):
@@ -151,6 +169,26 @@ def _impact(config: ConfigImpacts, zone: str, bas: float, central: float, haut: 
     )
 
 
+def energie_gpu_par_token(gpu: ParametresGpu, actifs: float) -> float:
+    """f_E d'EcoLogits : énergie GPU par token de sortie (Wh), `actifs` en milliards."""
+    return (
+        gpu.energie_alpha_wh * math.exp(gpu.energie_beta * gpu.taille_lot) * actifs
+        + gpu.energie_gamma_wh
+    )
+
+
+def latence_par_token(gpu: ParametresGpu, actifs: float) -> float:
+    """f_L d'EcoLogits : latence par token de sortie (s), repli sans durée mesurée."""
+    return gpu.latence_alpha_s * actifs + gpu.latence_beta_s * gpu.taille_lot + gpu.latence_gamma_s
+
+
+def nombre_gpu(gpu: ParametresGpu, totaux: float) -> int:
+    """Puissance de 2 ≥ ⌈mémoire du modèle / mémoire d'un GPU⌉ (EcoLogits)."""
+    memoire = gpu.facteur_memoire * totaux * gpu.bits / 8
+    requis = max(1, math.ceil(memoire / gpu.memoire_go))
+    return 1 << (requis - 1).bit_length()
+
+
 def impact_externe(
     config: ConfigImpacts, preset: str, modele: str, tokens_sortie: int, duree_ms: int
 ) -> Impact | None:
@@ -160,25 +198,27 @@ def impact_externe(
     if hebergeur is None or parametres is None or hebergeur.zone not in config.zones:
         return None
     g = config.gpu
-    n_gpu = math.ceil(g.facteur_memoire * parametres.parametres_totaux * g.bits / 8 / g.memoire_go)
+    n_gpu = nombre_gpu(g, parametres.parametres_totaux)
     tokens = max(0, tokens_sortie)
-    e_gpu = tokens * max(0.0, g.energie_alpha_wh * parametres.parametres_actifs + g.energie_beta_wh)
-    latence_modele = tokens * max(
-        0.0, g.latence_alpha_s * parametres.parametres_actifs + g.latence_beta_s
-    )
-    mesuree = max(0, duree_ms) / 1000
-    latence = min(latence_modele, mesuree) if mesuree > 0 else latence_modele
+    mesuree = max(0, duree_ms or 0) / 1000
 
-    def energie(secondes: float, pue: float) -> float:
-        serveur = secondes / 3600 * g.puissance_serveur_kw * 1000 * n_gpu / g.gpus_par_serveur
-        return pue * (serveur + n_gpu * e_gpu)
+    def energie(actifs: float, borne: Callable[[float, float], float], pue: float) -> float:
+        modelisee = tokens * latence_par_token(g, actifs)
+        latence = borne(mesuree, modelisee) if mesuree > 0 else modelisee
+        hors_gpu = (
+            latence / 3600 * g.puissance_serveur_kw * 1000 * n_gpu / g.gpus_par_serveur
+        ) / g.taille_lot
+        return pue * (hors_gpu + n_gpu * tokens * energie_gpu_par_token(g, actifs))
+
+    def mesuree_seule(m: float, _modelisee: float) -> float:
+        return m
 
     return _impact(
         config,
         hebergeur.zone,
-        energie(latence, hebergeur.pue_bas),
-        energie(latence, hebergeur.pue),
-        energie(max(latence_modele, mesuree), hebergeur.pue_haut),
+        energie(parametres.actifs_bas, min, hebergeur.pue_bas),
+        energie(parametres.parametres_actifs, mesuree_seule, hebergeur.pue),
+        energie(parametres.actifs_haut, max, hebergeur.pue_haut),
     )
 
 
@@ -460,7 +500,7 @@ def synthese(stockage: Stockage, fournisseurs: Sequence[Mapping[str, Any]] = ())
 
 def cellule_sure(valeur: Any) -> Any:
     """Cellule protégée contre l'injection de formule (amendement 9) : apostrophe devant un
-    texte qui commence par `=`, `+`, `-` ou `@`."""
+    texte qui commence par `=`, `+`, `-`, `@`, une tabulation ou un retour chariot."""
     if isinstance(valeur, str) and valeur.startswith(CARACTERES_FORMULE):
         return "'" + valeur
     return valeur
@@ -488,19 +528,36 @@ def methode(impacts: ConfigImpacts | None) -> dict[str, Any]:
         "disponible": True,
         "version": impacts.version_methode,
         "formules": [
-            "Externe (EcoLogits, phase d'usage) : énergie GPU = tokens de sortie × "
-            f"({g.energie_alpha_wh:g} Wh × milliards de paramètres actifs + "
-            f"{g.energie_beta_wh:g} Wh) par GPU ; serveur hors GPU {g.puissance_serveur_kw:g} kW "
-            f"pour {g.gpus_par_serveur} GPU de {g.memoire_go:g} Go, pendant la latence "
-            "(modélisée, bornée par la durée mesurée) ; le tout multiplié par le PUE de "
+            "Externe (EcoLogits, phase d'usage, ecologits.ai/latest/methodology/"
+            "llm_inference, relevé le 2026-10-21) : énergie GPU par token de sortie f_E = "
+            f"{g.energie_alpha_wh:g} × exp({g.energie_beta:g} × {g.taille_lot}) × milliards de "
+            f"paramètres actifs + {g.energie_gamma_wh:g} Wh (lot de {g.taille_lot}) ; nombre de "
+            f"GPU de {g.memoire_go:g} Go = puissance de 2 couvrant {g.facteur_memoire:g} × "
+            f"paramètres totaux × {g.bits} bits ; serveur hors GPU {g.puissance_serveur_kw:g} kW "
+            f"pour {g.gpus_par_serveur} GPU, partagé par le lot, pendant la durée mesurée de "
+            "l'appel (repli : latence modélisée f_L) ; le tout multiplié par le PUE de "
             "l'hébergeur.",
+            "Fourchette : PUE bas et haut, latence mesurée ou modélisée, et paramètres actifs "
+            "bas et haut quand ils ne sont pas connus.",
+            "Paramètres des modèles : "
+            + " ; ".join(
+                f"{nom} : {p.parametres_totaux:g} Md au total, "
+                + (
+                    f"{p.actifs_bas:g} à {p.actifs_haut:g} Md actifs"
+                    if p.actifs_bas != p.actifs_haut
+                    else f"{p.parametres_actifs:g} Md actifs"
+                )
+                + (f" ({p.note})" if p.note else "")
+                for nom, p in impacts.modeles.items()
+            )
+            + ".",
             "Émissions = énergie × intensité carbone de l'électricité de la zone de l'hébergeur.",
             f"Local : puissance moyenne du processeur ({impacts.local.puissance_cpu_w:g} W par "
             "défaut, réglable) × durée de l'appel, au mix électrique de la France ; poste non "
             f"instrumenté, fourchette ×{impacts.local.facteur_bas:g} à "
             f"×{impacts.local.facteur_haut:g}.",
-            "Seule la phase d'usage est estimée (pas la fabrication du matériel). Les valeurs "
-            "sont des estimations : à vérifier contre la documentation d'EcoLogits.",
+            "Seule la phase d'usage est estimée : les impacts de fabrication du matériel sont "
+            "hors périmètre. Les valeurs sont des estimations, pas des mesures.",
         ],
         "zones": [
             {
@@ -519,7 +576,7 @@ def methode(impacts: ConfigImpacts | None) -> dict[str, Any]:
             "Coût externe = tokens × tarif du modèle (config/tarifs.toml, en dollars convertis "
             "au taux fixe prudent de 1 USD = 1 EUR), ou tarif saisi pour un hôte générique.",
             f"Modèle local : 0 € ({MENTION_LOCAL}).",
-            "Faute d'usage renvoyé par le fournisseur, les tokens sont estimés (caractères ÷ 3) "
+            "Faute d'usage renvoyé par le fournisseur, les tokens sont estimés (caractères ÷ 2,5) "
             "et marqués « estimé ».",
         ],
         "plafond": [
@@ -546,11 +603,14 @@ __all__ = [
     "charger_tarifs_application",
     "details_echange",
     "exporter_csv",
+    "energie_gpu_par_token",
     "impact_externe",
     "impact_local",
+    "latence_par_token",
     "lire_plafonds",
     "methode",
     "mois_utc",
+    "nombre_gpu",
     "resolveur_tarifs",
     "resumer",
     "synthese",
