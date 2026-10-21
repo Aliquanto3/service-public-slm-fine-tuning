@@ -9,8 +9,10 @@ d'`eval comparer` (`slmsp.evaluation.bootstrap`), jamais recalculés autrement.
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Self
@@ -32,8 +34,8 @@ NOM_CONFIG: Final = "comparatif-app.toml"
 MENTION_POSTE: Final = "coût matériel et énergie non chiffrés"
 TIRAGES: Final = 2000
 GRAINE: Final = 7
-STATUTS_NOTATION: Final = ("complet", "partiel-erreur")
-"""`partiel-erreur` : des items non jugés sont exclus du score ; signalé en avertissement."""
+STATUTS_NOTATION: Final = ("complet",)
+"""Seul un run de notation complet est retenu (spec 17.5a)."""
 
 
 class ErreurFicheApp(SlmspError):
@@ -80,6 +82,9 @@ class ConfigFicheApp(ModeleConfig):
             raise ValueError(f"référence {self.reference!r} absente des modèles")
         if len(ids) < 2:
             raise ValueError("au moins un modèle en plus de la référence")
+        notations = [m.run_notation for m in self.modeles]
+        if len(set(notations)) != len(notations):
+            raise ValueError("un même run de notation cité pour deux modèles")
         return self
 
 
@@ -125,6 +130,7 @@ class VitesseApp(SousSchema):
     machine: str | None
     appels: int | None = None
     """Cloud : nombre d'appels réussis dont les médianes sont tirées."""
+    mention: str = ""
 
 
 class RunsApp(SousSchema):
@@ -204,22 +210,41 @@ def _arrondi(valeur: float | None, chiffres: int = 2) -> float | None:
     return None if valeur is None else round(valeur, chiffres)
 
 
+def _nombre(valeur: Any) -> float | None:
+    """Nombre fini positif ou nul, sinon None (bool, texte, NaN écartés)."""
+    if isinstance(valeur, bool) or not isinstance(valeur, int | float):
+        return None
+    return float(valeur) if math.isfinite(valeur) and valeur >= 0 else None
+
+
 def _cloud(
-    entree: EntreeApp, racine: Path, tarifs: ConfigTarifs
+    entree: EntreeApp, racine: Path, tarifs: ConfigTarifs, items_notes: int
 ) -> tuple[CoutApp, VitesseApp, str]:
     assert entree.run_generation is not None
     run = _run_complet(entree.run_generation, racine, "eval-generation")
-    appels = run.lire_jsonl(NOM_APPELS)
+    try:
+        appels = run.lire_jsonl(NOM_APPELS)
+    except (OSError, ValueError) as exc:
+        raise ErreurFicheApp(f"run {entree.run_generation} : {NOM_APPELS} illisible") from exc
+    appels = [a for a in appels if isinstance(a, dict)]
     if not appels:
         raise ErreurFicheApp(f"run {entree.run_generation} : {NOM_APPELS} absent ou vide")
     reussis = [a for a in appels if a.get("statut") == "ok"]
     if not reussis:
         raise ErreurFicheApp(f"run {entree.run_generation} : aucun appel réussi")
-    par_item = {a["item_id"]: a for a in reussis}  # le dernier appel réussi de chaque item
-    couts = [a["cout_eur"] for a in par_item.values() if a.get("cout_eur") is not None]
+    if items_notes < 1:
+        raise ErreurFicheApp(f"{entree.id} : aucun item noté, coût par demande indéfini")
+    # Tous les appels facturés (relances, rejeux et appels d'outils compris), réussis ou non.
+    couts = [c for a in appels if (c := _nombre(a.get("cout_eur"))) is not None]
     if not couts:
         raise ErreurFicheApp(f"run {entree.run_generation} : aucun coût dans {NOM_APPELS}")
-    modele_id = str(reussis[0]["modele_id"])
+    modeles = {a.get("modele_id") for a in reussis}
+    modele_id = next(iter(modeles))
+    if len(modeles) != 1 or not isinstance(modele_id, str):
+        raise ErreurFicheApp(
+            f"run {entree.run_generation} : modele_id absent ou multiple "
+            f"({sorted(map(str, modeles))})"
+        )
     tarif = tarifs.modeles.get(modele_id)
     if tarif is None or "direct" not in tarif.modes:
         raise ErreurFicheApp(f"aucun tarif direct pour {modele_id!r} dans tarifs.toml")
@@ -230,15 +255,15 @@ def _cloud(
         sortie=tarif.modes["direct"].sortie,
         date_releve=tarif.date.isoformat(),
     )
-    delais = [a["delai_premier_token_ms"] for a in reussis if a.get("delai_premier_token_ms")]
-    debits = [a["debit_tokens_s"] for a in reussis if a.get("debit_tokens_s")]
+    delais = [d for a in reussis if (d := _nombre(a.get("delai_premier_token_ms")))]
+    debits = [d for a in reussis if (d := _nombre(a.get("debit_tokens_s")))]
     cout = CoutApp(
         cout_api_eur=None,
-        eur_pour_1000_demandes=_arrondi(statistics.fmean(couts) * 1000),
+        eur_pour_1000_demandes=_arrondi(sum(couts) / items_notes * 1000),
         prix_mtok=prix,
         mention=(
-            f"coût réel moyen des appels de génération du jeu, sur {len(couts)} demandes ; "
-            "juge non compris"
+            f"coût réel par demande, relances et appels d'outils compris : {len(couts)} appels "
+            f"facturés pour {items_notes} demandes notées ; génération seule, juge non compris"
         ),
     )
     vitesse = VitesseApp(
@@ -248,6 +273,10 @@ def _cloud(
         ram_max_go=None,
         machine="poste de développement, via le réseau",
         appels=len(reussis),
+        mention=(
+            f"médianes sur les {len(reussis)} appels réussis du run (relances et appels d'outils "
+            "compris), mesurées depuis le poste de développement"
+        ),
     )
     return cout, vitesse, entree.run_generation
 
@@ -264,11 +293,20 @@ def _poste(entree: EntreeApp, racine: Path) -> tuple[CoutApp, VitesseApp | None]
         valeurs = resultat["valeurs"]
         env = resultat["environnement"]
         params = resultat["parametres"]
-        premier = valeurs["premier_token_s_mediane"]
-        debit = valeurs["debit_tps_mediane"]
-        ram = valeurs["ram_max_go"]
-    except (OSError, ValueError, KeyError) as exc:
+        premier = _nombre(valeurs["premier_token_s_mediane"])
+        debit = _nombre(valeurs["debit_tps_mediane"])
+        ram = _nombre(valeurs["ram_max_go"])
+        if not (isinstance(env, dict) and isinstance(params, dict)):
+            raise TypeError("environnement ou parametres non conformes")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ErreurFicheApp(f"run {entree.run_mesure} : {NOM_MESURE} illisible ({exc})") from exc
+    if premier is None or debit is None or ram is None:
+        raise ErreurFicheApp(f"run {entree.run_mesure} : valeurs manquantes dans {NOM_MESURE}")
+    mesure = params.get("modele")
+    if isinstance(mesure, str) and mesure.split(":")[-1] != entree.id:
+        raise ErreurFicheApp(
+            f"{entree.id} : la mesure {entree.run_mesure} porte sur {mesure!r}, pas sur ce modèle"
+        )
     machine = (
         f"{env.get('cpu')} ; {env.get('nb_coeurs')} cœurs ; {env.get('os')} ; "
         f"CPU, {params.get('plafond_threads')} threads, {params.get('quantification')}"
@@ -289,33 +327,74 @@ def _scores(run: Any) -> Scores:
         raise ErreurFicheApp(f"run {run.run_id} : scores.json illisible") from exc
 
 
-def _items_exclus(ordre: Sequence[EntreeApp], runs: dict[str, Any]) -> list[str]:
-    alertes: list[str] = []
-    for m in ordre:
-        exclus = sum(
-            e.effectifs.non_juges + e.effectifs.invalides + e.effectifs.en_erreur
-            for e in _scores(runs[m.id]).taches.values()
-        )
-        if exclus:
-            alertes.append(
-                f"{m.libelle} : {exclus} item(s) non noté(s) (erreur du juge ou de génération), "
-                "exclus du score."
-            )
-    return alertes
+@dataclass
+class _QualiteModele:
+    """Qualité d'un modèle : observée, bruit items et, hors référence, lignes de l'écart."""
+
+    observes: dict[str, float]
+    bruit: float | None
+    lignes: dict[str, bootstrap.LigneComparaison] | None
+    non_notes: int
+    items_notes: int
 
 
-def _bootstrap(ids: Sequence[str], racine: Path, tirages: int, graine: int) -> bootstrap.Resultat:
+@dataclass
+class _Qualites:
+    modeles: list[_QualiteModele]
+    items_par_tache: dict[str, int]
+    avertissements: list[str]
+
+
+def _bootstrap(ids: Sequence[str], racine: Path, tirages: int, graine: int) -> _Qualites:
+    """Bootstrap apparié d'`eval comparer`, une paire (référence, modèle) à la fois.
+
+    Les items non notés dans l'un des deux runs sont retirés de l'ensemble commun avant tirage,
+    pour que l'écart porte sur les mêmes items des deux côtés.
+    """
     seuils = cfg.charger_evaluation().seuils
     try:
-        return bootstrap.comparer(
-            [bootstrap.charger_run(i, racine, seuils) for i in ids], tirages=tirages, graine=graine
-        )
+        charges = [bootstrap.charger_run(i, racine, seuils) for i in ids]
+        exclus = [bootstrap.items_non_notes(c) for c in charges]
+        ref = bootstrap.comparer([charges[0]], tirages=tirages, graine=graine, exclus=exclus[0])
+        resultats = [ref] + [
+            bootstrap.comparer(
+                [charges[0], c], tirages=tirages, graine=graine, exclus=exclus[0] | exclus[b]
+            )
+            for b, c in enumerate(charges[1:], 1)
+        ]
     except ValueError as exc:
         raise ErreurFicheApp(str(exc)) from exc
+    modeles: list[_QualiteModele] = []
+    avertissements: list[str] = []
+    for b, res in enumerate(resultats):
+        rang = min(b, 1)
+        if len(res.observes) <= rang or bootstrap.QUALITE not in res.observes[rang]:
+            raise ErreurFicheApp(f"run {ids[b]} : Qualité non calculable sur les items communs")
+        lignes = None if b == 0 else {g.nom: g for g in res.comparaisons[0].lignes}
+        modeles.append(
+            _QualiteModele(
+                res.observes[rang],
+                res.bruit_qualite[ids[b]],
+                lignes,
+                len(exclus[b]),
+                len(charges[b].items) - len(exclus[b]),
+            )
+        )
+        retires = exclus[0] | exclus[b]
+        if b and retires:
+            avertissements.append(
+                f"Écart de {ids[b]} à la référence : {len(retires)} item(s) non noté(s) dans "
+                "l'un des deux runs, retiré(s) de l'appariement."
+            )
+        avertissements += [a for a in res.avertissements if a not in avertissements]
+    items = {code: len(liste) for code, liste in charges[0].par_tache().items()}
+    return _Qualites(modeles, items, avertissements)
 
 
 def _avertissements(bruits: list[float], jeu_statut: str, juge: str, items: int) -> list[str]:
-    plage = f"±{min(bruits):.1f} à ±{max(bruits):.1f}".replace(".", ",")
+    plage = (
+        f"±{min(bruits):.1f} à ±{max(bruits):.1f}".replace(".", ",") if bruits else "non calculé"
+    )
     return [
         f"Jeu de développement : {items} items fictifs rédigés pour le projet (statut {jeu_statut})"
         ", pas une mesure sur des demandes réelles.",
@@ -355,27 +434,26 @@ def construire_fiche(
                     f"{m.id} : la notation {m.run_notation} porte sur {lie}, "
                     f"pas sur {m.run_generation}"
                 )
-    resultat = _bootstrap([m.run_notation for m in ordre], racine, tirages, graine)
+    qualites = _bootstrap([m.run_notation for m in ordre], racine, tirages, graine)
     tete = _scores(runs[ordre[0].id])
-    obs_ref = {ligne.nom: ligne.score_a for ligne in resultat.comparaisons[0].lignes}
     fiches: list[ModeleFiche] = []
     for rang, m in enumerate(ordre):
+        q = qualites.modeles[rang]
         ecarts: EcartsReference | None = None
-        if rang == 0:
-            observes = {k: v for k, v in obs_ref.items() if v is not None}
-        else:
-            lignes = {ligne.nom: ligne for ligne in resultat.comparaisons[rang - 1].lignes}
-            observes = {k: g.score_b for k, g in lignes.items() if g.score_b is not None}
+        if q.lignes is not None:
             ecarts = EcartsReference(
-                qualite=_ecart(lignes[bootstrap.QUALITE]),
+                qualite=_ecart(q.lignes[bootstrap.QUALITE])
+                if bootstrap.QUALITE in q.lignes
+                else None,
                 taches={
                     k: e
-                    for k, g in lignes.items()
+                    for k, g in q.lignes.items()
                     if k != bootstrap.QUALITE and (e := _ecart(g)) is not None
                 },
             )
         if m.emplacement == "cloud":
-            cout, vitesse, generation = _cloud(m, racine, tarifs)
+            notes = q.items_notes
+            cout, vitesse, generation = _cloud(m, racine, tarifs, notes)
         else:
             (cout, vitesse), generation = _poste(m, racine), None
         fiches.append(
@@ -388,9 +466,11 @@ def construire_fiche(
                 hebergement=m.hebergement,
                 note=m.note,
                 qualite=QualiteApp(
-                    score=round(observes[bootstrap.QUALITE], 1),
-                    bruit_items=_arrondi(resultat.bruit_qualite[m.run_notation], 1),
-                    taches={k: round(v, 1) for k, v in observes.items() if k != bootstrap.QUALITE},
+                    score=round(q.observes[bootstrap.QUALITE], 1),
+                    bruit_items=_arrondi(q.bruit, 1),
+                    taches={
+                        k: round(v, 1) for k, v in q.observes.items() if k != bootstrap.QUALITE
+                    },
                 ),
                 ecart_reference=ecarts,
                 cout=cout,
@@ -403,25 +483,37 @@ def construire_fiche(
                 ),
             )
         )
-    exclus = _items_exclus(ordre, runs)
-    bruits = [b for b in resultat.bruit_qualite.values() if b is not None]
-    items = sum(resultat.items_communs.values())
+    exclus = [
+        f"{m.libelle} : {q.non_notes} item(s) non noté(s) (erreur du juge ou de génération), "
+        "exclus de son score."
+        for m, q in zip(ordre, qualites.modeles, strict=True)
+        if q.non_notes
+    ]
+    bruits = [q.bruit for q in qualites.modeles if q.bruit is not None]
+    items = sum(qualites.items_par_tache.values())
     return FicheApp(
         genere_le=maintenant().isoformat(timespec="seconds"),
         commit=commit,
         jeu_version=tete.jeu_version,
         jeu_statut=tete.jeu_statut,
         juge_principal=tete.juge_principal,
-        items_par_tache=resultat.items_communs,
+        items_par_tache=qualites.items_par_tache,
         reference=config.reference,
-        bootstrap=BootstrapApp(tirages=resultat.tirages, graine=resultat.graine, niveau_ic=0.95),
+        bootstrap=BootstrapApp(tirages=tirages, graine=graine, niveau_ic=0.95),
         avertissements=[
             *_avertissements(bruits, tete.jeu_statut, tete.juge_principal, items),
             *exclus,
-            *resultat.avertissements,
+            *(_libelles(a, ordre) for a in qualites.avertissements),
         ],
         modeles=fiches,
     )
+
+
+def _libelles(texte: str, ordre: Sequence[EntreeApp]) -> str:
+    """Remplace les identifiants de runs de notation par les libellés lisibles."""
+    for m in ordre:
+        texte = texte.replace(m.run_notation, m.libelle)
+    return texte
 
 
 def commit_de(chemin: Path) -> str | None:

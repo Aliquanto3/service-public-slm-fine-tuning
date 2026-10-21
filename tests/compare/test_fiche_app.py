@@ -80,24 +80,24 @@ def _ligne(nom: str, a: float, b: float) -> bootstrap.LigneComparaison:
     return bootstrap.LigneComparaison(nom, a, b, b - a, ic, 0.9, 100)
 
 
-def _faux_bootstrap(ids: Any, racine: Path, tirages: int, graine: int) -> bootstrap.Resultat:
-    notes = {AUTRE: 40.0, CLOUD: 70.0}
-    comparaisons = [
-        bootstrap.Comparaison(
-            ids[0],
-            autre,
-            [_ligne("Q", 50.0, notes[autre] + 1), _ligne(bootstrap.QUALITE, 50.0, notes[autre])],
+def _faux_bootstrap(ids: Any, racine: Path, tirages: int, graine: int) -> Any:
+    notes = {REF: 50.0, AUTRE: 40.0, CLOUD: 70.0}
+    modeles = [
+        fiche_app._QualiteModele(
+            observes={"Q": notes[i] + 1, bootstrap.QUALITE: notes[i]},
+            bruit=4.5,
+            lignes=None
+            if rang == 0
+            else {
+                "Q": _ligne("Q", 51.0, notes[i] + 1),
+                bootstrap.QUALITE: _ligne(bootstrap.QUALITE, 50.0, notes[i]),
+            },
+            non_notes=0,
+            items_notes=30,
         )
-        for autre in ids[1:]
+        for rang, i in enumerate(ids)
     ]
-    return bootstrap.Resultat(
-        runs=list(ids),
-        tirages=tirages,
-        graine=graine,
-        comparaisons=comparaisons,
-        bruit_qualite={i: 4.5 for i in ids},
-        items_communs={"Q": 20, "RD": 10},
-    )
+    return fiche_app._Qualites(modeles, {"Q": 20, "RD": 10}, [])
 
 
 def _appel(item: str, statut: str, cout: float, delai: int | None, debit: float | None) -> str:
@@ -194,7 +194,9 @@ def test_cout_poste_et_cloud(depot: Path) -> None:
     assert ref.cout.cout_api_eur == 0.0
     assert ref.cout.eur_pour_1000_demandes is None
     assert "non chiffrés" in ref.cout.mention
-    assert cloud.cout.eur_pour_1000_demandes == 2.0  # moyenne (0,001 ; 0,003) x 1000
+    # tous les appels facturés, y compris l'appel en erreur : 0,504 € / 30 items notés x 1000
+    assert cloud.cout.eur_pour_1000_demandes == 16.8
+    assert "relances et appels d'outils compris" in cloud.cout.mention
     assert cloud.cout.prix_mtok is not None
     assert (cloud.cout.prix_mtok.entree, cloud.cout.prix_mtok.sortie) == (0.25, 2.0)
     assert cloud.cout.prix_mtok.date_releve == "2026-10-21"
@@ -210,6 +212,7 @@ def test_vitesses_poste_cloud_et_absente(depot: Path) -> None:
     assert cloud.vitesse is not None
     assert (cloud.vitesse.debit_tokens_s, cloud.vitesse.premier_token_ms) == (80.0, 700.0)
     assert cloud.vitesse.appels == 2  # l'appel en erreur est écarté
+    assert "2 appels réussis" in cloud.vitesse.mention
     assert cloud.runs.generation == GEN and ref.runs.mesure == MESURE
 
 
@@ -253,6 +256,7 @@ def test_jeu_ou_juge_different_refuse(depot: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.undo()  # retour au vrai `_bootstrap` : on exerce la conversion d'erreur
     monkeypatch.setattr(bootstrap, "comparer", refuse)
     monkeypatch.setattr(bootstrap, "charger_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(bootstrap, "items_non_notes", lambda _c: set())
     monkeypatch.setattr(
         fiche_app.cfg, "charger_evaluation", lambda: type("C", (), {"seuils": None})()
     )
@@ -273,3 +277,98 @@ def test_config_exemple_valide() -> None:
     assert config.reference in {m.id for m in config.modeles}
     with pytest.raises(ConfigurationInvalide):
         charger_toml(racine / "config" / "absent.toml", ConfigFicheApp)
+
+
+def test_run_notation_partiel_refuse(depot: Path) -> None:
+    """Revue 17.5a : la spec exige un run de notation complet."""
+    etat = {"schema_version": 1, "horodatage": "2026-10-20T10:00:00+00:00", "pid": 1}
+    etat["statut"] = "partiel-erreur"
+    (depot / "runs/eval-notation" / AUTRE / "etat.jsonl").write_text(
+        json.dumps(etat) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ErreurFicheApp, match="non complet"):
+        _construire(depot)
+
+
+class _Charge:
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.items = [type("I", (), {"id": f"Q-{n}", "code": "Q"})() for n in range(4)]
+
+    def par_tache(self) -> dict[str, list[Any]]:
+        return {"Q": self.items}
+
+
+def test_appariement_retire_les_items_non_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Revue 17.5a : chaque paire exclut les items non notés dans l'un des deux runs."""
+    non_notes = {REF: {"Q-0"}, AUTRE: {"Q-1"}, CLOUD: set()}
+    appels: list[tuple[list[str], set[str]]] = []
+
+    def comparer(runs: Any, *, tirages: int, graine: int, exclus: Any) -> bootstrap.Resultat:
+        appels.append(([r.run_id for r in runs], set(exclus)))
+        ids = [r.run_id for r in runs]
+        lignes = [_ligne(bootstrap.QUALITE, 50.0, 40.0)] if len(ids) > 1 else []
+        comparaisons = [bootstrap.Comparaison(ids[0], ids[1], lignes)] if len(ids) > 1 else []
+        return bootstrap.Resultat(
+            runs=ids,
+            tirages=tirages,
+            graine=graine,
+            comparaisons=comparaisons,
+            bruit_qualite={i: 4.0 for i in ids},
+            items_communs={"Q": 4 - len(exclus)},
+            observes=[{bootstrap.QUALITE: 50.0}, {bootstrap.QUALITE: 40.0}][: len(ids)],
+        )
+
+    monkeypatch.setattr(fiche_app.cfg, "charger_evaluation", lambda: type("C", (), {"seuils": 0}))
+    monkeypatch.setattr(bootstrap, "charger_run", lambda i, *_a: _Charge(i))
+    monkeypatch.setattr(bootstrap, "items_non_notes", lambda c: non_notes[c.run_id])
+    monkeypatch.setattr(bootstrap, "comparer", comparer)
+    qualites = fiche_app._bootstrap([REF, AUTRE, CLOUD], Path("."), 10, 7)
+    assert appels == [([REF], {"Q-0"}), ([REF, AUTRE], {"Q-0", "Q-1"}), ([REF, CLOUD], {"Q-0"})]
+    assert [q.items_notes for q in qualites.modeles] == [3, 3, 4]
+    assert any("2 item(s) non noté(s)" in a for a in qualites.avertissements)
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        [],
+        [json.dumps({"item_id": "A", "statut": "ok", "cout_eur": None, "modele_id": "m"})],
+        [json.dumps({"item_id": "A", "statut": "ok", "cout_eur": 0.1})],
+        ["[1, 2]"],
+    ],
+)
+def test_appels_mal_formes_refuses(depot: Path, lignes: list[str]) -> None:
+    """Revue 17.5a : listes vides, coûts nuls ou clés manquantes donnent ErreurFicheApp."""
+    chemin = depot / "runs/eval-generation" / GEN / fiche_app.NOM_APPELS
+    chemin.write_text("".join(f"{x}\n" for x in lignes), encoding="utf-8")
+    with pytest.raises(ErreurFicheApp):
+        _construire(depot)
+
+
+@pytest.mark.parametrize(
+    "modif",
+    [
+        {"valeurs": {"debit_tps_mediane": None}},
+        {"environnement": None},
+        {"parametres": {"modele": "base:autre-modele"}},
+    ],
+)
+def test_mesure_mal_formee_ou_d_un_autre_modele_refusee(depot: Path, modif: dict[str, Any]) -> None:
+    chemin = depot / "runs/measure" / MESURE / fiche_app.NOM_MESURE
+    resultat = json.loads(chemin.read_text(encoding="utf-8"))
+    for cle, valeur in modif.items():
+        if isinstance(valeur, dict) and isinstance(resultat.get(cle), dict):
+            resultat[cle].update(valeur)
+        else:
+            resultat[cle] = valeur
+    chemin.write_text(json.dumps(resultat), encoding="utf-8")
+    with pytest.raises(ErreurFicheApp):
+        _construire(depot)
+
+
+def test_run_notation_en_double_refuse() -> None:
+    entrees = _entrees()
+    entrees[1] = entrees[1].model_copy(update={"run_notation": REF})
+    with pytest.raises(ValueError, match="même run de notation"):
+        _config(entrees)
