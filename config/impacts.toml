@@ -1,0 +1,103 @@
+# Impact environnemental estimé des appels LLM de l'application (story 17.6, amendement 7).
+#
+# Méthode : formules de la phase d'usage d'EcoLogits (GenAI Impact, https://ecologits.ai,
+# page « Methodology > LLM inference »), réimplémentées dans `slmsp/app/observabilite.py`
+# sans dépendance à la bibliothèque. Valeurs reprises de mémoire de la version 0.5 (2024),
+# sans accès au réseau lors de l'écriture : chaque valeur marquée « à vérifier » doit être
+# confrontée à la documentation d'EcoLogits avant toute communication externe. Seule la phase
+# d'usage est estimée (pas la fabrication du matériel).
+schema_version = 1
+version_methode = "EcoLogits 0.5 (phase d'usage), réimplémentation slmsp ; à vérifier"
+
+# Énergie GPU par token de sortie : alpha × paramètres actifs (milliards) + beta, en Wh.
+# Latence de génération modélisée : (alpha × paramètres actifs + beta) secondes par token.
+[gpu]
+energie_alpha_wh = 8.91e-5   # à vérifier (EcoLogits : Wh / token / milliard de paramètres)
+energie_beta_wh = 1.43e-3    # à vérifier (EcoLogits : Wh / token)
+latence_alpha_s = 8.02e-4    # à vérifier (EcoLogits : s / token / milliard de paramètres)
+latence_beta_s = 2.23e-2     # à vérifier (EcoLogits : s / token)
+memoire_go = 80              # GPU de référence : NVIDIA H100 80 Go (EcoLogits)
+bits = 16                    # poids en 16 bits
+facteur_memoire = 1.2        # mémoire requise = 1,2 × paramètres totaux × bits / 8
+puissance_serveur_kw = 1.2   # serveur hors GPU (référence AWS p5.48xlarge), à vérifier
+gpus_par_serveur = 8
+
+# Intensité carbone de l'électricité, en g CO2e par kWh (moyennes annuelles).
+[zones.FRA]
+libelle = "France"
+intensite_g_kwh = 52
+source = "ADEME, Base Empreinte, mix électrique moyen France (consommation), 2022 ; à vérifier"
+
+[zones.USA]
+libelle = "États-Unis"
+intensite_g_kwh = 369
+source = "Ember, intensité carbone de la production électrique des États-Unis, 2023 ; à vérifier"
+
+[zones.WOR]
+libelle = "Monde (zone inconnue)"
+intensite_g_kwh = 481
+source = "Ember, Global Electricity Review, moyenne mondiale 2023 ; à vérifier"
+
+# Hébergeur de chaque preset : zone électrique et PUE (nominal, bas, haut).
+[hebergeurs.openrouter]
+zone = "USA"
+pue = 1.2
+pue_bas = 1.1
+pue_haut = 1.4
+note = "OpenRouter route vers des hébergeurs surtout américains (DeepInfra par exemple)"
+
+[hebergeurs.mistral]
+zone = "FRA"
+pue = 1.2
+pue_bas = 1.1
+pue_haut = 1.4
+note = "API Mistral hébergée en Europe ; mix France retenu, à vérifier"
+
+[hebergeurs.ovh]
+zone = "FRA"
+pue = 1.26
+pue_bas = 1.1
+pue_haut = 1.4
+note = "OVHcloud AI Endpoints, centres de données en France ; PUE annoncé ~1,26, à vérifier"
+
+[hebergeurs.generique]
+zone = "WOR"
+pue = 1.2
+pue_bas = 1.1
+pue_haut = 1.5
+note = "hôte libre : zone inconnue, moyenne mondiale"
+
+# Paramètres des modèles (milliards) : totaux (mémoire, nombre de GPU) et actifs (énergie).
+# Un modèle absent : impact « non estimé » (jamais 0).
+[modeles."qwen/qwen3.6-27b"]
+parametres_totaux = 27
+parametres_actifs = 27
+note = "modèle dense supposé ; à vérifier"
+
+[modeles."Qwen3.6-27B"]
+parametres_totaux = 27
+parametres_actifs = 27
+note = "modèle dense supposé ; à vérifier"
+
+[modeles."mistralai/mistral-small-2603"]
+parametres_totaux = 24
+parametres_actifs = 24
+note = "taille de Mistral Small 3.x supposée ; à vérifier (Mistral Small 2603 peut différer)"
+
+[modeles."mistral-small-latest"]
+parametres_totaux = 24
+parametres_actifs = 24
+note = "alias flottant ; taille supposée, à vérifier"
+
+[modeles."Mistral-Small-3.2-24B-Instruct-2506"]
+parametres_totaux = 24
+parametres_actifs = 24
+note = "modèle dense de 24 milliards de paramètres"
+
+# Modèle local : puissance moyenne du processeur (réglable dans Paramètres) × durée de l'appel,
+# au mix électrique de la France. Poste non instrumenté : fourchette arbitraire ×0,5 à ×1,5.
+[local]
+puissance_cpu_w = 25
+zone = "FRA"
+facteur_bas = 0.5
+facteur_haut = 1.5
