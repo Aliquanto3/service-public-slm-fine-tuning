@@ -2,7 +2,7 @@
 title: 'Story 17.5 — Onglet « Modèles » : comparatif qualité, coût, vitesse pour les équipes techniques'
 type: 'feature'
 created: '2026-10-21'
-status: ready-for-dev
+status: review
 context:
   - '{project-root}/_bmad-output/planning-artifacts/stories-epic-17-modele-distant.md'
   - '{project-root}/_bmad-output/implementation-artifacts/consignes-sous-agents-2026-10-20.md'
@@ -35,3 +35,8 @@ Découpage : **17.5a** (données : commande de génération du JSON, parallélis
 
 ## Hors story
 Mesures elles-mêmes (l'orchestrateur lance les mesures CPU manquantes et choisit les runs du TOML) ; graphiques élaborés ; mise à jour en ligne des données.
+
+## Auto Run Result — 17.5a (2026-10-21)
+- Livré : `src/slmsp/compare/evaluation/fiche_app.py` (la règle de couches interdit à `compare` d importer `evaluation`), sous-commande `slmsp compare fiche-app`, `config/comparatif-app.toml`, `tests/compare/test_fiche_app.py` (11 tests), JSON réel `src/slmsp/app/ui/donnees/comparatif-modeles.json`. Qualité vérifiée : 54,5 / 36,8 / 42,7 / 54,6 / 71,6 ; bootstrap apparié (2000 tirages, graine 7) via `bootstrap.comparer`.
+- Décisions : (1) une notation `partiel-erreur` est acceptée (items non jugés exclus du score, signalés en avertissement) car la référence MiniCPM5-2B l'est (1 item CR non jugé) ; (2) `run_mesure` de MiniCPM5-2B = `20261021-023836-h-ram-f89e` (base, CPU 4 threads, la plus récente) ; la mesure `…030201-h-ram-4e18` est celle de Qwen3-4B, pas retenue ; Qwen3.5-0.8B/2B/4B sans mesure (les mesures de 18/10 existent mais sous une charge différente : 16,7 contre 12,1 tokens/s pour MiniCPM5-2B), à confirmer par Anaël ; (3) cloud : coût = moyenne du `cout_eur` par item sur les appels réussis, génération seule (juge exclu) ; (4) commit de l'en-tête = HEAD du dépôt qui contient le TOML.
+- Report : la vue (17.5b).
