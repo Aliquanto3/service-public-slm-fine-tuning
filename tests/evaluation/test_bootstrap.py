@@ -6,6 +6,7 @@ Jeu v1.0 copié (`depot_eval`), juges factices : les verdicts sont des chaînes 
 from __future__ import annotations
 
 import random
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -23,34 +24,44 @@ from slmsp.evaluation.notation import Juges, noter
 from slmsp.judge.cache import CacheVerdicts
 
 TACHES = ("Q", "CR")
+_FUSIONNER = bootstrap._fusionner  # avant le monkeypatch de `_factices`
 
 
-def _noter(depot: Path, tmp_path: Path, nom: str, choix: Any) -> str:
+def _noter(
+    depot: Path,
+    tmp_path: Path,
+    nom: str,
+    choix: Any,
+    *,
+    jeu_version: str = "v1.0",
+    items: tuple[str, ...] = ITEMS_8,
+    en_erreur: frozenset[str] = frozenset(),
+) -> str:
     run = nouveau_run(
         phase_generation.TYPE_RUN,
         "granite-4.0-1b",
-        {"phase": "generation", "items": list(ITEMS_8)},
+        {"phase": "generation", "items": list(items)},
         racine=depot,
         modele_ref="base:granite-4.0-1b",
         quantification="q4_k_m",
         variante_llamacpp="cpu",
-        jeu_version="v1.0",
+        jeu_version=jeu_version,
     )
-    jeu = lire_jeu("v1.0", depot)
-    for identifiant in ITEMS_8:
+    jeu = lire_jeu(jeu_version, depot)
+    for identifiant in items:
         run.ajouter_jsonl(
             phase_generation.FICHIER_GENERATIONS,
             Generation(
                 item_id=identifiant,
                 tache=jeu.item(identifiant).code,
-                statut="ok",
+                statut="erreur" if identifiant in en_erreur else "ok",
                 sortie_canonique={"texte": f"<réponse-factice-{nom}-{identifiant}>"},
                 trace=[{"type": "fin", "raison": "terminee"}],
                 duree_ms=1,
             ),
         )
     run.terminer("complet")
-    cache = CacheVerdicts(tmp_path / f"verdicts-{nom}.sqlite")
+    cache = CacheVerdicts(tmp_path / f"verdicts-{nom}-{jeu_version}.sqlite")
     juges = Juges(
         principal=JugeFactice(cache, "principal", fabriquer=lambda i: verdict_factice(i, choix)),
         second=JugeFactice(cache, "second"),
@@ -151,7 +162,7 @@ class _RunFactice(bootstrap.RunCharge):
         statut: str = "relu",
         version_harnais: int = 1,
     ) -> None:
-        self.version_harnais = version_harnais
+        self.version_harnais, self.jeu_statut = version_harnais, statut
         self.run_id, self.items, self._sans = nom, items, sans_score  # type: ignore[assignment]
         attributs = {"taches": {}, "jeu_version": jeu, "juge_principal": juge, "jeu_statut": statut}
         self.scores = type("S", (), attributs)()  # type: ignore[assignment]
@@ -247,7 +258,7 @@ def _paire(jeu: str, n: int, **options: Any) -> tuple[bootstrap.RunCharge, boots
         items = [_ItemCopiable(f"Q-{k:03d}", "Q") for k in range(n)]
         r = _RunFactice(f"{nom}_{jeu}", items, jeu=jeu, **options)  # type: ignore[arg-type]
         r.generations = r.controles = r.principal = r.second = {}
-        r.grille_sha256 = grille
+        r.grille_sha256, r.seuils = grille, None  # type: ignore[assignment]
         return r
 
     return run("a"), run("b")
@@ -334,14 +345,104 @@ def test_cli_paire_unique_equivaut_a_runs(notations: tuple[Path, str, str], caps
     assert capsys.readouterr().out == avec_runs
 
 
-def test_cli_paire_repetee_donne_l_ecart_d_une_paire(
-    notations: tuple[Path, str, str], capsys: Any
-) -> None:
+def test_cli_paire_repetee_refusee(notations: tuple[Path, str, str], capsys: Any) -> None:
+    """Un même jeu dans deux paires compterait ses items deux fois (IC trop étroit)."""
     depot, a, b = notations
     base = ["--bootstrap", "20", "--racine", str(depot)]
-    assert main(["eval", "comparer", "--paire", a, b, "--paire", a, b, *base]) == int(
-        CodeSortie.SUCCES
-    )
-    sortie = capsys.readouterr().out
-    assert "Comparaison sur jeux regroupés" in sortie and "## Regroupé" in sortie
+    code = main(["eval", "comparer", "--paire", a, b, "--paire", a, b, *base])
+    assert code == int(CodeSortie.USAGE)
+    assert "jeu v1.0 dans les paires 1 et 2" in capsys.readouterr().err
     assert main(["eval", "comparer", "--runs", a, "--paire", a, b, *base]) == int(CodeSortie.USAGE)
+
+
+@pytest.mark.usefixtures("_factices")
+@pytest.mark.parametrize("autoriser", [False, True])
+def test_regroupe_refuse_harnais_differents_entre_paires_meme_autorise(autoriser: bool) -> None:
+    with pytest.raises(ValueError, match="paires non regroupables : versions de harnais"):
+        bootstrap.comparer_paires(
+            [_paire("dev1", 4), _paire("dev2", 4, version_harnais=2)],
+            tirages=5,
+            autoriser_jeux_differents=autoriser,
+        )
+
+
+@pytest.mark.usefixtures("_factices")
+def test_regroupe_refuse_un_jeu_dans_deux_paires_meme_autorise() -> None:
+    with pytest.raises(ValueError, match="jeu dev1 dans les paires 1 et 2"):
+        bootstrap.comparer_paires(
+            [_paire("dev1", 4), _paire("dev1", 4)], tirages=5, autoriser_jeux_differents=True
+        )
+
+
+@pytest.mark.usefixtures("_factices")
+def test_regroupe_relu_llm_si_l_un_des_jeux_l_est() -> None:
+    relu_llm = bootstrap.cfg.STATUT_RELU_LLM
+    groupe = bootstrap.comparer_paires(
+        [_paire("v1", 4, statut="gele"), _paire("dev2", 4, statut=relu_llm)], tirages=5
+    )
+    assert not any("relu-llm" in w for w in groupe.paires[0].avertissements)
+    assert any("relu-llm" in w for w in groupe.paires[1].avertissements)
+    gele, relu = _paire("v1", 2, statut="gele"), _paire("dev2", 2, statut=relu_llm)
+    assert _FUSIONNER([gele[0], relu[0]], ["0/", "1/"]).jeu_statut == relu_llm
+    assert _FUSIONNER([gele[0], gele[1]], ["0/", "1/"]).jeu_statut == "gele"
+
+
+def _items_par_tache(depot: Path, jeu_version: str) -> tuple[str, ...]:
+    """Deux items par Tâche du jeu, dans l'ordre du jeu."""
+    choisis: dict[str, list[str]] = {}
+    for item in lire_jeu(jeu_version, depot).items:
+        liste = choisis.setdefault(item.code, [])
+        if len(liste) < 2:
+            liste.append(item.id)
+    return tuple(i for liste in choisis.values() for i in liste)
+
+
+def test_regroupe_reel_dev1_dev2_stratifie_et_exclusions(
+    depot_eval: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs réels sur dev1 et dev2 : union, exclusion appariée d'un item non noté, strates."""
+    for jeu in ("dev1", "dev2"):
+        source = bootstrap.racine_projet() / "eval" / "jeu" / jeu
+        shutil.copytree(source, depot_eval / "eval" / "jeu" / jeu)
+    items = {jeu: _items_par_tache(depot_eval, jeu) for jeu in ("dev1", "dev2")}
+    cr_dev2 = next(i for i in items["dev2"] if i.startswith("CR-"))
+    ids = {
+        (nom, jeu): _noter(
+            depot_eval,
+            tmp_path,
+            nom,
+            choix,
+            jeu_version=jeu,
+            items=items[jeu],
+            en_erreur=frozenset({cr_dev2}) if (nom, jeu) == ("b", "dev2") else frozenset(),
+        )
+        for nom, choix in (("a", min), ("b", max))
+        for jeu in ("dev1", "dev2")
+    }
+    tires: list[list[str]] = []
+    original = bootstrap._tirer_par_strate
+
+    def espion(rng: Any, liste: Any, strates: Any) -> list[str]:
+        tire = original(rng, liste, strates)
+        tires.append(tire)
+        for strate in set(strates.values()):
+            effectif = sum(strates[i] == strate for i in liste)
+            assert sum(strates[i] == strate for i in tire) == effectif
+        return tire
+
+    monkeypatch.setattr(bootstrap, "_tirer_par_strate", espion)
+    groupe = bootstrap.comparer_paires_runs(
+        [(ids["a", "dev1"], ids["b", "dev1"]), (ids["a", "dev2"], ids["b", "dev2"])],
+        racine=depot_eval,
+        tirages=30,
+        graine=3,
+    )
+    assert groupe.jeux == ["dev1", "dev2"]
+    assert len(tires) >= 30
+    assert all({i.split("/")[0] for i in tire} <= {"0", "1"} for tire in tires)
+    assert groupe.paires[1].items_communs["CR"] == 1  # item en erreur retiré des deux côtés
+    for code, n in groupe.regroupe.items_communs.items():
+        assert n == sum(p.items_communs.get(code, 0) for p in groupe.paires)
+    assert any("relu-llm" in w for w in groupe.regroupe.avertissements)
+    texte = bootstrap.tableau_markdown_groupe(groupe)
+    assert "| Tâche | dev1 (paire 1) | dev2 (paire 2) | Regroupé |" in texte

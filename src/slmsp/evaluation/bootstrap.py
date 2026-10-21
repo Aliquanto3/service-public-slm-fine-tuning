@@ -300,7 +300,7 @@ def _avertissements(runs: Sequence[RunCharge], communs: Mapping[str, list[str]])
             alertes.append(
                 f"juges principaux différents : {run.run_id} noté par {run.scores.juge_principal}"
             )
-    if any(run.scores.jeu_statut == cfg.STATUT_RELU_LLM for run in runs):
+    if any(run.jeu_statut == cfg.STATUT_RELU_LLM for run in runs):
         alertes.append(
             "jeu de développement (relu-llm) : comparaison pour décider, jamais une mesure finale"
         )
@@ -515,13 +515,28 @@ class ResultatGroupe:
 
 
 def _controler_paires(paires: Sequence[tuple[RunCharge, RunCharge]], autoriser: bool) -> None:
-    """Contrôles actuels par paire, puis même juge principal et même grille entre paires."""
+    """Contrôles actuels par paire, puis, même avec `autoriser` : même juge principal, même
+    grille et même version de harnais entre paires, et chaque jeu dans une seule paire."""
     if not autoriser:
         for paire in paires:
             _controler_homogenes(paire)
+    vus: dict[str, int] = {}
+    for rang, paire in enumerate(paires, 1):
+        for jeu in sorted({run.scores.jeu_version for run in paire}):
+            if jeu in vus:
+                raise ValueError(
+                    f"paires non regroupables : jeu {jeu} dans les paires {vus[jeu]} et {rang} "
+                    "(un item compté deux fois réduirait l'IC)"
+                )
+            vus[jeu] = rang
     runs = [run for paire in paires for run in paire]
     juges = sorted({run.scores.juge_principal for run in runs})
     grilles = sorted({run.grille_sha256 or "absente" for run in runs})
+    harnais = sorted({run.version_harnais for run in runs})
+    if len(harnais) > 1:
+        raise ValueError(
+            f"paires non regroupables : versions de harnais {', '.join(map(str, harnais))}"
+        )
     if len(juges) > 1:
         raise ValueError(f"paires non regroupables : juges principaux {', '.join(juges)}")
     if len(grilles) > 1:
@@ -552,7 +567,11 @@ def _fusionner(runs: Sequence[RunCharge], prefixes: Sequence[str]) -> RunCharge:
         principal=fusion["p"],
         second=fusion["s"],
         seuils=runs[0].seuils,
-        jeu_statut=runs[0].jeu_statut,
+        jeu_statut=(
+            cfg.STATUT_RELU_LLM
+            if any(r.jeu_statut == cfg.STATUT_RELU_LLM for r in runs)
+            else runs[0].jeu_statut
+        ),
         scores=runs[0].scores,
         version_harnais=runs[0].version_harnais,
         grille_sha256=runs[0].grille_sha256,
@@ -569,8 +588,10 @@ def comparer_paires(
     """Bootstrap apparié stratifié par jeu et par Tâche sur plusieurs paires (A, B).
 
     Chaque paire passe les contrôles de `comparer` (même jeu, même juge principal, même
-    version de harnais) ; les paires partagent juge principal et grille (refus sinon, même avec
-    `autoriser_jeux_differents`). Les items non notés d'un côté sont retirés des deux côtés.
+    version de harnais) ; les paires partagent juge principal, grille et version de harnais, et
+    un jeu n'apparaît que dans une paire (refus sinon, même avec `autoriser_jeux_differents`).
+    Le regroupé est `relu-llm` si l'un des jeux l'est. Les items non notés d'un côté sont
+    retirés des deux côtés.
     Le regroupement recalcule chaque score de Tâche sur l'union des items des jeux (Qualité =
     moyenne des Scores de Tâche) ; chaque tirage rééchantillonne les items dans leur jeu.
     Lève `ValueError` si les paires sont incohérentes.
