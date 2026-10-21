@@ -52,3 +52,8 @@ Mesures elles-mêmes (l'orchestrateur lance les mesures CPU manquantes et choisi
 - LOW corrigé — même run de notation cité pour deux modèles (clé du bruit écrasée) : refus à la validation ; test.
 - LOW corrigé — avertissements de paire écrits avec l'identifiant de run : remplacés par le libellé du modèle.
 - LOW rejeté — le `commit` de l'en-tête ne signale pas un arbre de travail modifié : le JSON est régénéré après le commit du code, dans un commit séparé, pour que `commit` désigne le code et le TOML qui l'ont produit.
+
+## Auto Run Result — 17.5b (2026-10-21)
+- Livré : `src/slmsp/app/pont/modeles.py` (domaine `modeles`, `comparatif_modeles()` lit `ui/donnees/comparatif-modeles.json`, refus `comparatif-indisponible` si absent, illisible ou `schema_version` inattendu), vue `ui/js/vues/modeles.js`, `css/modeles.css`, icône `modeles.svg`, entrée de navigation `MO` « Modèles » (rubrique « Plus » de la colonne, sans zone de saisie). Tests : `tests/app/test_pont_modeles.py` (8), `tests/app/ui/test_vue_modeles.py` (7, marqueur `ui`).
+- Décisions : (1) onglet placé dans « Plus » (8 Tâches prioritaires inchangées, pas de raccourci Ctrl+n) ; (2) badges : modèle local actif = `reglages.modeles().actif` égal à l'`id` du JSON ; fournisseur externe = entrée `actif` de `reglages.fournisseurs_externes()` dont le `modele` égale `cout.prix_mtok.modele_id` ; une erreur de ces appels n'empêche pas le tableau ; (3) l'empaquetage embarque déjà tout `app/ui/` (hors `pont-factice.js`), donc `donnees/*.json` sans changement de `assistantsp.spec` ; (4) « Non-régression » (NR) libellé comme dans `config/taches.toml`.
+- Report : aucun.
