@@ -30,7 +30,13 @@ from urllib.parse import urlsplit
 
 from slmsp.app.cle_externe import CoffreCles
 from slmsp.app.modele_actif import resoudre_modele_actif
-from slmsp.app.modele_externe import actifs, brancher_hybride, lire_reglage, tester_connexion
+from slmsp.app.modele_externe import (
+    actifs,
+    brancher_hybride,
+    lecteur_cles,
+    lire_reglage,
+    tester_connexion,
+)
 from slmsp.app.pont import Pont
 from slmsp.app.pont.conversation import reponse_erreur
 from slmsp.app.stockage import JournalApplication, Stockage, dossier_donnees
@@ -444,7 +450,7 @@ class Demarrage:
         if not actifs(entrees):
             return None
         try:
-            return brancher_hybride(assemblage, modele, entrees, coffre.lire)
+            return brancher_hybride(assemblage, modele, entrees, lecteur_cles(coffre))
         except Exception as exc:
             LOGGER.error("démarrage : fournisseurs externes non branchés (%s)", type(exc).__name__)
             return None

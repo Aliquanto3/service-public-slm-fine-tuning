@@ -8,6 +8,11 @@ n'est jamais journalisée ni renvoyée à l'interface : celle-ci ne sait que si 
 enregistrée. Tout échec de déchiffrement (fichier corrompu, autre utilisateur, DPAPI absente)
 vaut « clé absente ».
 
+Liaison (revue 17.4) : la clé d'une entrée est enregistrée avec l'hôte et le preset de
+l'entrée (`{cle, hote, preset}` chiffré). Une lecture qui précise l'hôte et le preset ne rend la
+clé que s'ils sont identiques : une clé n'est jamais envoyée à un autre hôte que celui pour
+lequel elle a été saisie. Une clé sans liaison n'est jamais rendue par une lecture liée.
+
 `Chiffreur` est un port : `ChiffreurDpapi` (`CryptProtectData` / `CryptUnprotectData` par
 `ctypes`, portée utilisateur courant, sans interface) sous Windows ; les tests injectent un
 chiffreur factice.
@@ -17,12 +22,13 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import logging
 import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from pydantic import SecretStr
 
@@ -33,6 +39,7 @@ MOTIF_ID: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 LONGUEUR_MAX: Final = 4096
 CRYPTPROTECT_UI_FORBIDDEN: Final = 0x1
 ENTROPIE: Final = b"AssistantSP/modele-externe"
+EtatCle = Literal["absente", "liee", "autre-hote"]
 
 
 class Chiffreur(Protocol):
@@ -102,20 +109,27 @@ class CoffreCle:
             self._chiffreur = ChiffreurDpapi()
         return self._chiffreur
 
-    def enregistrer(self, cle: str) -> None:
-        """Chiffre et écrit `cle` ; `ValueError` si elle est vide ou trop longue."""
+    def enregistrer(self, cle: str, *, hote: str | None = None, preset: str | None = None) -> None:
+        """Chiffre et écrit `cle`, liée à `hote` et `preset` s'ils sont donnés ; `ValueError`
+        si elle est vide, trop longue ou invalide."""
         if not isinstance(cle, str) or not cle.strip() or len(cle) > LONGUEUR_MAX:
             raise ValueError("clé vide ou trop longue")
         if any(c.isspace() for c in cle.strip()) or not cle.strip().isprintable():
             raise ValueError("clé invalide")
-        chiffre = self._chiffreur_actif().proteger(cle.strip().encode("utf-8"))
+        if hote is None and preset is None:
+            contenu = cle.strip()
+        else:
+            if not hote or not preset:
+                raise ValueError("liaison incomplète")
+            contenu = json.dumps({"cle": cle.strip(), "hote": hote, "preset": preset})
+        chiffre = self._chiffreur_actif().proteger(contenu.encode("utf-8"))
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
         temporaire = self.chemin.with_suffix(".tmp")
         temporaire.write_bytes(chiffre)
         temporaire.replace(self.chemin)
 
-    def lire(self) -> SecretStr | None:
-        """Clé déchiffrée, ou `None` (absente, illisible, autre utilisateur)."""
+    def _contenu(self) -> tuple[SecretStr, tuple[str, str] | None] | None:
+        """(clé, (hôte, preset) ou `None` si la clé n'est pas liée), ou `None`."""
         try:
             chiffre = self.chemin.read_bytes()
         except OSError:
@@ -125,7 +139,36 @@ class CoffreCle:
         except Exception as exc:
             LOGGER.warning("clé du modèle externe illisible (%s)", type(exc).__name__)
             return None
-        return SecretStr(texte) if texte else None
+        if texte.startswith("{"):
+            try:
+                donnees = json.loads(texte)
+                cle, hote, preset = donnees["cle"], donnees["hote"], donnees["preset"]
+            except (ValueError, KeyError, TypeError):
+                LOGGER.warning("clé du modèle externe illisible (format)")
+                return None
+            if not all(isinstance(v, str) and v for v in (cle, hote, preset)):
+                return None
+            return SecretStr(cle), (hote, preset)
+        return (SecretStr(texte), None) if texte else None
+
+    def lire(self, *, hote: str | None = None, preset: str | None = None) -> SecretStr | None:
+        """Clé déchiffrée, ou `None` (absente, illisible, autre utilisateur). Avec `hote` ou
+        `preset` : `None` aussi si la clé n'est pas liée à ce couple exact."""
+        contenu = self._contenu()
+        if contenu is None:
+            return None
+        cle, liaison = contenu
+        if (hote is not None or preset is not None) and liaison != (hote, preset):
+            return None
+        return cle
+
+    def etat(self, hote: str, preset: str) -> EtatCle:
+        """`absente`, `liee` (à ce couple hôte, preset) ou `autre-hote` (clé liée à un autre
+        couple, ou sans liaison)."""
+        contenu = self._contenu()
+        if contenu is None:
+            return "absente"
+        return "liee" if contenu[1] == (hote, preset) else "autre-hote"
 
     def presente(self) -> bool:
         return self.lire() is not None
@@ -165,17 +208,32 @@ class CoffreCles:
     def deproteger(self, donnees: bytes) -> bytes:
         return self._chiffreur_partage().deproteger(donnees)
 
-    def lire(self, identifiant: str) -> SecretStr | None:
-        """Clé déchiffrée, ou `None` (absente, illisible, identifiant invalide)."""
+    def lire(
+        self, identifiant: str, *, hote: str | None = None, preset: str | None = None
+    ) -> SecretStr | None:
+        """Clé déchiffrée, ou `None` (absente, illisible, identifiant invalide, ou liée à un
+        autre couple hôte, preset que celui demandé)."""
         if not id_valide(identifiant):
             return None
-        return self.pour(identifiant).lire()
+        return self.pour(identifiant).lire(hote=hote, preset=preset)
 
     def presente(self, identifiant: str) -> bool:
         return self.lire(identifiant) is not None
 
-    def enregistrer(self, identifiant: str, cle: str) -> None:
-        self.pour(identifiant).enregistrer(cle)
+    def etat(self, identifiant: str, hote: str, preset: str) -> EtatCle:
+        if not id_valide(identifiant):
+            return "absente"
+        return self.pour(identifiant).etat(hote, preset)
+
+    def enregistrer(
+        self, identifiant: str, cle: str, *, hote: str | None = None, preset: str | None = None
+    ) -> None:
+        self.pour(identifiant).enregistrer(cle, hote=hote, preset=preset)
+
+    def effacer_si_autre_hote(self, identifiant: str, hote: str, preset: str) -> None:
+        """Efface la clé de `identifiant` si elle n'est pas liée à ce couple hôte, preset."""
+        if self.etat(identifiant, hote, preset) == "autre-hote":
+            self.effacer(identifiant)
 
     def effacer(self, identifiant: str) -> None:
         if id_valide(identifiant):
@@ -192,4 +250,4 @@ class CoffreCles:
                     fichier.unlink()
 
 
-__all__ = ["Chiffreur", "ChiffreurDpapi", "CoffreCle", "CoffreCles", "id_valide"]
+__all__ = ["Chiffreur", "ChiffreurDpapi", "CoffreCle", "CoffreCles", "EtatCle", "id_valide"]

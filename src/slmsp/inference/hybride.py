@@ -196,6 +196,23 @@ class ClientHybride:
     def echange(self, *, forcer_local: bool = False) -> EchangeHybride:
         return EchangeHybride(self, forcer_local=forcer_local)
 
+    def pour(self, modele_repondant: str | None) -> EchangeHybride:
+        """Échange lié au modèle qui a répondu (vérification FR-12, amendement 6) :
+        `local:…` -> modèle local ; `externe:…` d'un fournisseur actif -> ce fournisseur seul
+        (son échec rend la vérification indisponible, sans autre fournisseur) ; sinon, nouvel
+        échange en cascade."""
+        if isinstance(modele_repondant, str) and modele_repondant.startswith("local:"):
+            return self.echange(forcer_local=True)
+        for externe in self.externes:
+            if getattr(externe, "identifiant", None) == modele_repondant:
+                echange = self.echange()
+                echange.choix = "externe"
+                echange.retenu = externe
+                echange.modele_repondant = modele_repondant
+                return echange
+        LOGGER.info("vérification : modèle de la réponse inconnu, nouvel échange")
+        return self.echange()
+
     def compter_tokens(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -221,6 +238,7 @@ class ClientHybride:
             "externe",
             "mode",
             "identifiant_local",
+            "pour",
         }:
             raise AttributeError(nom)
         return getattr(self.local, nom)

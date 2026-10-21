@@ -22,6 +22,7 @@ from slmsp.app.export_retours import construire_export
 from slmsp.app.modele_externe import (
     MAX_FOURNISSEURS,
     brancher_hybride,
+    lecteur_cles,
     lire_reglage,
     valider_reglage,
 )
@@ -215,12 +216,97 @@ def test_pont_tester_cle_du_champ_ou_enregistree(stockage: Stockage, coffre: Cof
     r = pont.appeler("tester_modele_externe", {**OPENROUTER, "cle": CLE})
     assert r == {"ok": True, "reussi": False, "motif": "http-401", "hote": "openrouter.ai"}
     assert recus[-1][1].get_secret_value() == CLE
-    coffre.enregistrer("a1", "<autre-cle-factice>")
+    coffre.enregistrer("a1", "<autre-cle-factice>", hote="openrouter.ai", preset="openrouter")
     pont.appeler("tester_modele_externe", dict(OPENROUTER))
     assert recus[-1][1].get_secret_value() == "<autre-cle-factice>"
     assert recus[-1][0]["preset"] == "openrouter"
     invalide = {**OPENROUTER, "url_base": "http://a"}
     assert pont.appeler("tester_modele_externe", invalide)["ok"] is False
+
+
+# --- Revue 17.4 : clé liée à l'hôte et au preset ---------------------------------------
+
+
+def test_cle_liee_a_l_hote_et_au_preset(coffre: CoffreCles) -> None:
+    coffre.enregistrer("a1", CLE, hote="openrouter.ai", preset="openrouter")
+    assert CLE.encode() not in coffre.pour("a1").chemin.read_bytes()
+    lue = coffre.lire("a1", hote="openrouter.ai", preset="openrouter")
+    assert lue is not None and lue.get_secret_value() == CLE
+    assert coffre.lire("a1", hote="h.example", preset="openrouter") is None
+    assert coffre.lire("a1", hote="openrouter.ai", preset="generique") is None
+    assert coffre.etat("a1", "openrouter.ai", "openrouter") == "liee"
+    assert coffre.etat("a1", "h.example", "generique") == "autre-hote"
+    assert coffre.etat("b2", "openrouter.ai", "openrouter") == "absente"
+    with pytest.raises(ValueError):
+        coffre.enregistrer("a1", CLE, hote="openrouter.ai")
+    coffre.enregistrer("b2", CLE)  # sans liaison : jamais rendue par une lecture liée
+    assert coffre.lire("b2", hote="api.mistral.ai", preset="mistral") is None
+
+
+def test_changement_d_hote_ou_de_preset_efface_la_cle(
+    stockage: Stockage, coffre: CoffreCles
+) -> None:
+    pont = PontReglages(stockage, coffre=coffre)
+    assert pont.appeler("ecrire", "fournisseurs_externes", [OPENROUTER, MISTRAL])["ok"] is True
+    assert pont.appeler("enregistrer_cle", "a1", CLE)["cle_enregistree"] is True
+    assert pont.appeler("enregistrer_cle", "b2", CLE)["cle_enregistree"] is True
+    # même id, autre hôte : la clé est effacée, l'interface demande une nouvelle clé
+    autre = {**OPENROUTER, "preset": "generique", "url_base": "https://h.example/v1", "modele": "m"}
+    r = pont.appeler("ecrire", "fournisseurs_externes", [autre, MISTRAL])
+    assert [e["cle_enregistree"] for e in r["fournisseurs"]] == [False, True]
+    assert not coffre.presente("a1") and coffre.presente("b2")
+    # même hôte, autre preset : effacée aussi
+    meme_hote = {**MISTRAL, "preset": "generique", "url_base": "https://api.mistral.ai/v1"}
+    r = pont.appeler("ecrire", "fournisseurs_externes", [autre, {**meme_hote, "modele": "m"}])
+    assert r["fournisseurs"][1]["cle_enregistree"] is False and not coffre.presente("b2")
+
+
+def test_cle_enregistree_avec_les_valeurs_du_formulaire(
+    stockage: Stockage, coffre: CoffreCles
+) -> None:
+    pont = PontReglages(stockage, coffre=coffre)
+    nouvelle = {
+        "id": "e5",
+        "preset": "generique",
+        "url_base": "https://h.example/v1",
+        "modele": "m",
+    }
+    # entrée pas encore enregistrée : liée aux valeurs du formulaire
+    assert pont.appeler("enregistrer_cle", "e5", CLE, nouvelle)["cle_enregistree"] is True
+    assert coffre.etat("e5", "h.example", "generique") == "liee"
+    assert pont.appeler("enregistrer_cle", "e5", CLE, {**nouvelle, "id": "f6"})["ok"] is False
+    assert pont.appeler("enregistrer_cle", "z9", CLE)["ok"] is False  # entrée inconnue
+    r = pont.appeler("ecrire", "fournisseurs_externes", [nouvelle])
+    assert r["fournisseurs"][0]["cle_enregistree"] is True
+
+
+def test_test_de_connexion_refuse_une_cle_d_un_autre_hote(
+    stockage: Stockage, coffre: CoffreCles
+) -> None:
+    recus: list[Any] = []
+
+    def tester(entree: dict[str, Any], cle: Any) -> dict[str, Any]:
+        recus.append(cle)
+        return {"reussi": True, "latence_ms": 1, "hote": "x"}
+
+    pont = PontReglages(stockage, coffre=coffre, tester=tester)
+    pont.appeler("ecrire", "fournisseurs_externes", [OPENROUTER])
+    pont.appeler("enregistrer_cle", "a1", CLE)
+    detourne = {**OPENROUTER, "preset": "generique", "url_base": "https://h.example/v1"}
+    r = pont.appeler("tester_modele_externe", {**detourne, "modele": "m"})
+    assert r == {"ok": True, "reussi": False, "motif": "cle-autre-hote", "hote": "h.example"}
+    assert recus == []  # aucune requête
+    assert pont.appeler("tester_modele_externe", dict(OPENROUTER))["reussi"] is True
+    assert recus[-1].get_secret_value() == CLE
+
+
+def test_demarrage_ne_lit_que_les_cles_liees(coffre: CoffreCles) -> None:
+    entrees = valider_reglage([OPENROUTER, MISTRAL])
+    coffre.enregistrer("a1", CLE, hote="openrouter.ai", preset="openrouter")
+    coffre.enregistrer("b2", CLE, hote="openrouter.ai", preset="openrouter")  # autre hôte
+    lire = lecteur_cles(coffre)
+    assert lire(entrees[0]).get_secret_value() == CLE  # type: ignore[union-attr]
+    assert lire(entrees[1]) is None
 
 
 # --- Réseau -------------------------------------------------------------------------------
@@ -308,7 +394,7 @@ def test_actifs_branches_dans_l_ordre_avec_leur_cle() -> None:
     assemblage = _assemblage(llm)
     entrees = valider_reglage([MISTRAL, OVH, OPENROUTER])
     cles = {"a1": SecretStr(CLE), "b2": SecretStr("<autre-cle-factice>")}
-    en_cours = brancher_hybride(assemblage, "slm", entrees, cles.get)
+    en_cours = brancher_hybride(assemblage, "slm", entrees, lambda e: cles.get(e["id"]))
     assert en_cours == {
         "tete": "mistral/mistral-small-latest",
         "preset": "mistral",
@@ -438,6 +524,24 @@ def test_historique_et_retours_consignent_le_modele(stockage: Stockage) -> None:
     assert retour["modele_repondant"] == "externe:openrouter/<modele-factice>"
     export = json.loads(construire_export(stockage, prenoms=frozenset()).contenu)
     assert export["retours"][0]["modele_repondant"] == "externe:openrouter/<modele-factice>"
+
+
+@pytest.mark.parametrize(
+    ("valeur", "attendu"),
+    [
+        ("local:slm", "local:slm"),
+        ("externe:mistral/m", "externe:mistral/m"),
+        ("autre:x", None),
+        ("externe:", None),
+        ("local:a b", None),
+        ("local:" + "x" * 400, None),
+        (3, None),
+    ],
+)
+def test_retours_valident_le_modele_repondant(valeur: Any, attendu: Any) -> None:
+    from slmsp.app.pont.retours import modele_repondant_valide
+
+    assert modele_repondant_valide(valeur) == attendu
 
 
 def test_migration_additive_des_retours(tmp_path: Path) -> None:

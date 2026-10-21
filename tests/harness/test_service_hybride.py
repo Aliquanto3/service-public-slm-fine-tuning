@@ -148,3 +148,32 @@ def test_cascade_bandeau_du_fournisseur_de_secours(table: Any, config_harnais: A
     avertis = [e for e in flux if getattr(e, "code", None) == CODE_EXTERNE_INDISPONIBLE]
     assert [a.message for a in avertis] == ["Réponse de mistral en secours (openrouter : http-401)"]
     assert not local.appels
+
+
+def test_verification_part_vers_le_modele_qui_a_repondu() -> None:
+    """Revue 17.4 (amendement 6) : `pour(modele_repondant)` lie la vérification au modèle de
+    la réponse, sans nouvelle cascade."""
+    import pytest
+
+    from slmsp.harness.verification import Verificateur
+
+    local = FakeLlm(script(mots(3, "locale")))
+    premier, second = Externe(echec="http-503"), Externe()
+    second.identifiant = "externe:autre.example/<modele-factice>"  # type: ignore[misc]
+    hybride = ClientHybride(local, [premier, second], Mode(), slug_local="slm")  # type: ignore[arg-type]
+    list(hybride.pour(second.identifiant).generer(QUESTION))
+    assert (premier.appels, second.appels) == (0, 1)
+    sortie = list(hybride.pour("local:slm").generer(QUESTION))
+    assert any(isinstance(e, Jeton) for e in sortie) and premier.appels == 0
+    with pytest.raises(EchecAppel):  # fournisseur de la réponse en échec : pas d'autre
+        list(hybride.pour(premier.identifiant).generer(QUESTION))
+    assert second.appels == 1
+    # inconnu : nouvel échange en cascade
+    list(hybride.pour("externe:disparu/<modele-factice>").generer(QUESTION))
+    assert second.appels == 2
+
+    vus: list[Any] = []
+    llm = type("L", (), {"pour": lambda self, m: vus.append(m) or local})()
+    verificateur = Verificateur(passerelle=None, llm=llm)  # type: ignore[arg-type]
+    verificateur("<réponse-factice>", [], modele_repondant="local:slm")
+    assert vus == ["local:slm"]

@@ -80,6 +80,7 @@ export function creerReponse(opts) {
     pieces.replaceChildren();
     for (const e of racine.querySelectorAll(":scope > .legal-notice")) e.remove();
     for (const e of [repli, mention, echec, actions, modele, reessayerLocal]) e.hidden = true;
+    r.modeleRepondant = null;
     reessayer.disabled = true;
     copier.hidden = false;
     attente.hidden = false;
@@ -128,6 +129,7 @@ export function creerReponse(opts) {
   /** `local:<slug>` ou `externe:<hôte>/<modèle>` (story 17.4). */
   r.fixerModele = (identifiant) => {
     if (typeof identifiant !== "string" || !identifiant) return;
+    r.modeleRepondant = identifiant; // la vérification FR-12 part vers le même modèle
     modele.textContent = `Modèle : ${identifiant}`;
     modele.hidden = false;
   };

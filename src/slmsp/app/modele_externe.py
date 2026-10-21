@@ -45,8 +45,18 @@ CHAMPS: Final = frozenset(
     {"id", "preset", "url_base", "modele", "actif", "parametres_supplementaires"}
 )
 
-LecteurCle = Callable[[str], SecretStr | None]
-"""`id` d'entrée -> clé déchiffrée, ou `None`."""
+LecteurCle = Callable[[dict[str, Any]], SecretStr | None]
+"""Entrée -> sa clé déchiffrée si elle est liée à l'hôte et au preset de l'entrée, sinon `None`."""
+
+
+def liaison(entree: dict[str, Any]) -> dict[str, str]:
+    """Couple auquel la clé d'une entrée est liée : `{hote, preset}`."""
+    return {"hote": hote_de(entree["url_base"]), "preset": entree["preset"]}
+
+
+def lecteur_cles(coffre: Any) -> LecteurCle:
+    """`LecteurCle` sur un `CoffreCles` : jamais une clé liée à un autre hôte ou preset."""
+    return lambda entree: coffre.lire(entree["id"], **liaison(entree))
 
 
 def valider_entree(valeur: Any) -> dict[str, Any]:
@@ -171,8 +181,7 @@ def brancher_hybride(
     service = assemblage.service
     dediee = passerelle_dediee(assemblage.passerelle, [e["url_base"] for e in retenues])
     externes = [
-        client_externe(e, cles(e["id"]), dediee, transport_interne=transport_interne)
-        for e in retenues
+        client_externe(e, cles(e), dediee, transport_interne=transport_interne) for e in retenues
     ]
     service.llm = ClientHybride(service.llm, externes, service.mode, slug_local=slug_local)
     tete = retenues[0]
@@ -233,6 +242,8 @@ __all__ = [
     "actifs",
     "brancher_hybride",
     "client_externe",
+    "lecteur_cles",
+    "liaison",
     "libelle",
     "lire_reglage",
     "presets_vue",

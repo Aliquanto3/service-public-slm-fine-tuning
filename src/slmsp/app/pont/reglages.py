@@ -31,13 +31,17 @@ Fournisseurs externes (story 17.4, amendement 14), appliqués au démarrage suiv
   null}`. Les clés ne sont jamais renvoyées.
 - `ecrire("fournisseurs_externes", [entrées])` : 3 au plus, dans l'ordre d'essai, URL HTTPS
   seulement, sans identifiants ; sinon `reglage-invalide` (message court). Les clés des entrées
-  retirées sont effacées. Rend `{"ok": true, "fournisseurs": [...]}` (valeurs normalisées).
-- `enregistrer_cle(id, cle)` (chiffrée par DPAPI, un fichier par entrée) et `effacer_cle(id)`
-  -> `{"ok": true, "cle_enregistree": bool}`.
+  retirées, et celles d'une entrée dont l'hôte ou le preset a changé, sont effacées. Rend
+  `{"ok": true, "fournisseurs": [...]}` (valeurs normalisées).
+- `enregistrer_cle(id, cle, valeurs?)` (chiffrée par DPAPI, un fichier par entrée, liée à
+  l'hôte et au preset de `valeurs`, à défaut de l'entrée enregistrée `id`) et
+  `effacer_cle(id)` -> `{"ok": true, "cle_enregistree": bool}`. `cle_enregistree` est vrai
+  seulement pour une clé liée à l'hôte et au preset de l'entrée.
 - `tester_modele_externe(valeurs)` -> `{"ok": true, "reussi": bool, "latence_ms" | "motif",
   "hote"}` : une requête de 1 token avec les valeurs d'une entrée du formulaire (`cle` du champ,
   sinon la clé enregistrée pour son `id`), sans relancer l'application. Motif : code court,
-  jamais un corps de réponse.
+  jamais un corps de réponse ; `cle-autre-hote` (sans requête) si la clé enregistrée est liée
+  à un autre hôte ou preset que celui du formulaire.
 
 Les libellés des mentions sont des propositions, à valider par Anaël.
 """
@@ -128,6 +132,12 @@ def _version_application() -> str | None:
         return None
 
 
+def _liaison(entree: dict[str, Any]) -> dict[str, str]:
+    from slmsp.app.modele_externe import liaison
+
+    return liaison(entree)
+
+
 class PontReglages:
     """Réglages persistants (via `Stockage`) et rubrique « À propos »."""
 
@@ -214,13 +224,32 @@ class PontReglages:
         self._stock().ecrire_reglage(CLE_REGLAGE, entrees)
         if self._coffre is not None:
             self._coffre.ne_garder_que(e["id"] for e in entrees)
+            for e in entrees:
+                self._coffre.effacer_si_autre_hote(e["id"], **_liaison(e))
         return {"ok": True, "fournisseurs": self._avec_cles(entrees)}
 
-    def _cle_enregistree(self, identifiant: Any) -> bool:
-        return self._coffre is not None and self._coffre.presente(identifiant)
+    def _cle_enregistree(self, entree: dict[str, Any]) -> bool:
+        return (
+            self._coffre is not None
+            and self._coffre.etat(entree["id"], **_liaison(entree)) == "liee"
+        )
 
     def _avec_cles(self, entrees: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{**e, "cle_enregistree": self._cle_enregistree(e["id"])} for e in entrees]
+        return [{**e, "cle_enregistree": self._cle_enregistree(e)} for e in entrees]
+
+    def _entree_pour_cle(self, identifiant: Any, valeurs: Any) -> dict[str, Any] | None:
+        """Entrée à laquelle lier la clé : `valeurs` du formulaire (même `id`), à défaut
+        l'entrée enregistrée ; `None` si aucune."""
+        from slmsp.app.modele_externe import lire_reglage, valider_entree
+
+        if isinstance(valeurs, dict):
+            valeurs = {k: v for k, v in valeurs.items() if k != "cle"}
+            try:
+                entree = valider_entree({**valeurs, "actif": True})
+            except ValueError:
+                return None
+            return entree if entree["id"] == identifiant else None
+        return next((e for e in lire_reglage(self._stock()) if e["id"] == identifiant), None)
 
     def fournisseurs_externes(self) -> dict[str, Any]:
         from slmsp.app.modele_externe import MAX_FOURNISSEURS, lire_reglage, presets_vue
@@ -234,22 +263,28 @@ class PontReglages:
             "en_cours": dict(en_cours) if en_cours else None,
         }
 
-    def enregistrer_cle(self, identifiant: Any, cle: Any) -> dict[str, Any]:
+    def enregistrer_cle(self, identifiant: Any, cle: Any, valeurs: Any = None) -> dict[str, Any]:
         if self._coffre is None:
             raise NonImplementee("reglages : coffre de clé indisponible")
+        entree = self._entree_pour_cle(identifiant, valeurs)
+        if entree is None:
+            return self._refus("Fournisseur à compléter avant d'enregistrer la clé.")
         try:
-            self._coffre.enregistrer(identifiant, cle)
+            self._coffre.enregistrer(identifiant, cle, **_liaison(entree))
         except ValueError:
             return self._refus("Clé invalide.")
         except OSError as exc:
             LOGGER.error("clé du fournisseur non enregistrée : %s", type(exc).__name__)
             return self._refus("La clé n'a pas pu être enregistrée.")
-        return {"ok": True, "cle_enregistree": self._cle_enregistree(identifiant)}
+        return {"ok": True, "cle_enregistree": self._cle_enregistree(entree)}
 
     def effacer_cle(self, identifiant: Any) -> dict[str, Any]:
         if self._coffre is not None:
             self._coffre.effacer(identifiant)
-        return {"ok": True, "cle_enregistree": self._cle_enregistree(identifiant)}
+        return {
+            "ok": True,
+            "cle_enregistree": self._coffre is not None and self._coffre.presente(identifiant),
+        }
 
     def tester_modele_externe(self, valeurs: Any) -> dict[str, Any]:
         from pydantic import SecretStr
@@ -268,8 +303,14 @@ class PontReglages:
             return self._refus(f"Fournisseur externe : {exc}.")
         if isinstance(saisie, str) and saisie.strip():
             cle: SecretStr | None = SecretStr(saisie.strip())
+        elif self._coffre is None:
+            cle = None
         else:
-            cle = self._coffre.lire(entree["id"]) if self._coffre is not None else None
+            # Une clé enregistrée ne part jamais vers un autre hôte que le sien.
+            lie = _liaison(entree)
+            if self._coffre.etat(entree["id"], **lie) == "autre-hote":
+                return {"ok": True, "reussi": False, "motif": "cle-autre-hote", "hote": lie["hote"]}
+            cle = self._coffre.lire(entree["id"], **lie)
         return {"ok": True, **self._tester(entree, cle)}
 
     def modeles(self) -> dict[str, Any]:

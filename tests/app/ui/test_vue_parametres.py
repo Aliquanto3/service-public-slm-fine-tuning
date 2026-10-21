@@ -268,4 +268,26 @@ def test_fournisseurs_externes_liste_ordonnee_cle_et_test(page) -> None:
     second.get_by_role("button", name="Enregistrer la clé").click()
     second.get_by_text("Clé enregistrée : oui").wait_for()
     assert second.locator("input[type=password]").input_value() == ""
-    assert _appels(page, "reglages.enregistrer_cle")[0][1:] == [liste[1]["id"], "<cle-factice>"]
+    appel = _appels(page, "reglages.enregistrer_cle")[0]
+    assert appel[1:3] == [liste[1]["id"], "<cle-factice>"]
+    # revue 17.4 : la clé est liée à l'hôte et au preset de l'entrée
+    assert appel[3]["preset"] == "mistral" and appel[3]["url_base"] == "https://api.mistral.ai/v1"
+
+
+def test_cle_saisie_conservee_au_deplacement(page) -> None:
+    """Revue 17.4 : une clé saisie non enregistrée survit au redessin (déplacement, retrait)."""
+    _ouvrir(page)
+    page.get_by_text("Le texte de vos demandes est envoyé à ces hôtes").wait_for()
+    ajouter = page.locator("#parametres-externe-ajouter")
+    for _ in range(3):
+        ajouter.click()
+    entrees = page.locator(".parametres-fournisseur")
+    entrees.nth(0).locator("input[type=password]").fill("<cle-factice-1>")
+    entrees.nth(1).locator("input[type=password]").fill("<cle-factice-2>")
+    entrees.nth(0).get_by_role("button", name="Descendre").click()
+    assert entrees.nth(0).locator("input[type=password]").input_value() == "<cle-factice-2>"
+    assert entrees.nth(1).locator("input[type=password]").input_value() == "<cle-factice-1>"
+    entrees.nth(0).get_by_role("button", name="Retirer").click()
+    assert entrees.count() == 2
+    assert entrees.nth(0).locator("input[type=password]").input_value() == "<cle-factice-1>"
+    assert entrees.nth(1).locator("input[type=password]").input_value() == ""

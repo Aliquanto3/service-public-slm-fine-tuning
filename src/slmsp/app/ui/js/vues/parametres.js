@@ -313,9 +313,12 @@ export function monter(conteneur, pont, contexte = {}) {
         }
         proposerModeles();
         const parametres = el("textarea", { id: `${pref}-parametres`, rows: "2", spellcheck: "false" });
-        parametres.value = Object.keys(entree.parametres_supplementaires ?? {}).length
-          ? JSON.stringify(entree.parametres_supplementaires)
-          : "";
+        // Saisie non enregistrée conservée quand la liste est redessinée (déplacement, retrait).
+        parametres.value =
+          entree._parametres ??
+          (Object.keys(entree.parametres_supplementaires ?? {}).length
+            ? JSON.stringify(entree.parametres_supplementaires)
+            : "");
         const rangParametres = el("div", { class: "parametres-champ" });
         rangParametres.append(el("label", { for: `${pref}-parametres` }, "Paramètres supplémentaires (JSON)"), parametres);
         rangParametres.hidden = !presetDe(choixPreset.value).parametres_libres;
@@ -329,6 +332,11 @@ export function monter(conteneur, pont, contexte = {}) {
           entree.modele = modele.value;
           proposerModeles();
           rangParametres.hidden = !p.parametres_libres;
+          if (!p.parametres_libres) {
+            // Paramètres libres : preset générique seulement (refusés sinon par le pont).
+            parametres.value = "";
+            entree._parametres = "";
+          }
         });
         url.addEventListener("input", () => (entree.url_base = url.value.trim()));
         modele.addEventListener("input", () => (entree.modele = modele.value.trim()));
@@ -341,6 +349,10 @@ export function monter(conteneur, pont, contexte = {}) {
         };
 
         const cle = el("input", { type: "password", id: `${pref}-cle`, autocomplete: "off", spellcheck: "false" });
+        // Clé saisie non enregistrée : gardée en mémoire de la page seulement (jamais envoyée
+        // sans action), pour survivre au redessin de la liste.
+        cle.value = entree._cle ?? "";
+        cle.addEventListener("input", () => (entree._cle = cle.value));
         const etatCle = el("span", { class: "parametres-aide", id: `${pref}-cle-etat` }, `Clé enregistrée : ${entree.cle_enregistree ? "oui" : "non"}`);
         cle.setAttribute("aria-describedby", `${pref}-cle-etat`);
         const enregistrerCle = el("button", { type: "button", class: "bouton-secondaire" }, "Enregistrer la clé");
@@ -351,9 +363,11 @@ export function monter(conteneur, pont, contexte = {}) {
         };
         enregistrerCle.addEventListener("click", async () => {
           try {
-            const r = await pont.appeler("reglages.enregistrer_cle", entree.id, cle.value);
+            // Valeurs de l'entrée : la clé est liée à son hôte et à son preset.
+            const r = await pont.appeler("reglages.enregistrer_cle", entree.id, cle.value, valeursEntree(entree));
             if (!r || r.ok === false) throw new Error(r?.erreur?.message ?? "refus");
             cle.value = "";
+            entree._cle = "";
             majCle(r);
             annoncer("Clé enregistrée.");
           } catch {
@@ -474,7 +488,8 @@ export function monter(conteneur, pont, contexte = {}) {
     try {
       const r = await pont.appeler("reglages.ecrire", "fournisseurs_externes", valeurs);
       if (!r || r.ok === false) throw new Error(r?.erreur?.message ?? "refus");
-      entrees = r.fournisseurs ?? entrees;
+      const saisies = new Map(entrees.map((e) => [e.id, e._cle]));
+      entrees = (r.fournisseurs ?? entrees).map((e) => ({ ...e, _cle: saisies.get(e.id) }));
       rendreExternes();
       etatExterne.textContent = `Fournisseurs enregistrés. ${MESSAGE_MODELE}`;
     } catch (e) {
