@@ -252,11 +252,13 @@ def test_changement_d_hote_ou_de_preset_efface_la_cle(
     assert pont.appeler("enregistrer_cle", "b2", CLE)["cle_enregistree"] is True
     # même id, autre hôte : la clé est effacée, l'interface demande une nouvelle clé
     autre = {**OPENROUTER, "preset": "generique", "url_base": "https://h.example/v1", "modele": "m"}
+    autre["tarif"] = {"entree": 1, "sortie": 1}  # obligatoire (story 17.6)
     r = pont.appeler("ecrire", "fournisseurs_externes", [autre, MISTRAL])
     assert [e["cle_enregistree"] for e in r["fournisseurs"]] == [False, True]
     assert not coffre.presente("a1") and coffre.presente("b2")
     # même hôte, autre preset : effacée aussi
     meme_hote = {**MISTRAL, "preset": "generique", "url_base": "https://api.mistral.ai/v1"}
+    meme_hote["tarif"] = autre["tarif"]
     r = pont.appeler("ecrire", "fournisseurs_externes", [autre, {**meme_hote, "modele": "m"}])
     assert r["fournisseurs"][1]["cle_enregistree"] is False and not coffre.presente("b2")
 

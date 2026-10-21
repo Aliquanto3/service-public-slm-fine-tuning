@@ -547,7 +547,9 @@ def dialogue_enregistrer(fenetre: Any) -> Callable[[str], str | None]:
             type_dialogue,
             directory=str(Path.home() / "Documents"),
             save_filename=nom,
-            file_types=("Fichier JSON (*.json)",),
+            file_types=(
+                ("Fichier CSV (*.csv)",) if nom.endswith(".csv") else ("Fichier JSON (*.json)",)
+            ),
         )
         if isinstance(choix, (list, tuple)):
             choix = choix[0] if choix else None
