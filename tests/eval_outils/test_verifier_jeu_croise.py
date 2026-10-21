@@ -670,3 +670,72 @@ def test_forcer_identifiant_inconnu_refuse_avant_appel(
     assert appels == []
     assert vjc.main(argv) == 2
     assert "Q-999" in capsys.readouterr().err
+
+
+def test_forcer_echec_ne_remplace_pas_un_rejet(
+    depot: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    cible = ITEMS[1]["id"]
+    assert (
+        vjc.cmd_verifier(
+            depot, "dev1", ["deepseek", "glm"], appelant({("glm", cible): verdict(coherent=False)})
+        )
+        == 0
+    )
+    chemin = depot / "eval/construction/dev1/verdicts-croises.jsonl"
+    avant = chemin.read_text(encoding="utf-8")
+
+    panne = appelant({("glm", cible): RuntimeError("panne")})
+    assert vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], panne, forcer=[cible]) == 1
+    assert chemin.read_text(encoding="utf-8") == avant  # rien d'écrit
+    assert vjc.verdicts_courants(chemin)[cible]["decision"] == "rejete"
+    assert cible in capsys.readouterr().err
+
+
+def test_forcer_deja_fait_pas_de_rappel_sauf_forcer_encore(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    cible = ITEMS[1]["id"]
+    appels: list[str] = []
+
+    def appeler(juge: str, prompt: str) -> str:
+        appels.append(juge)
+        return verdict()
+
+    vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler)
+    appels.clear()
+    vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler, forcer=[cible])
+    assert len(appels) == 2
+    appels.clear()
+    vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler, forcer=[cible])
+    assert appels == []  # relance après succès : 0 appel
+    vjc.cmd_verifier(
+        depot, "dev1", ["deepseek", "glm"], appeler, forcer=[cible], forcer_encore=True
+    )
+    assert len(appels) == 2
+
+
+def test_forcer_ecrit_au_fil_de_l_eau_et_strip(depot: Path) -> None:
+    ecrire(depot / "eval/construction/dev1/Q.jsonl", ITEMS[:2])
+    chemin = depot / "eval/construction/dev1/verdicts-croises.jsonl"
+
+    def appeler(juge: str, prompt: str) -> str:
+        if identifiant_du(prompt) == ITEMS[1]["id"]:
+            raise KeyboardInterrupt  # interruption pendant le 2e item
+        return verdict()
+
+    with pytest.raises(KeyboardInterrupt):
+        vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], appeler)
+    assert [json.loads(x)["item_id"] for x in chemin.read_text(encoding="utf-8").splitlines()] == [
+        ITEMS[0]["id"]
+    ]
+    appels: list[str] = []
+
+    def ok(juge: str, prompt: str) -> str:
+        appels.append(identifiant_du(prompt))
+        return verdict()
+
+    vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], ok)
+    appels.clear()
+    vjc.cmd_verifier(depot, "dev1", ["deepseek", "glm"], ok, forcer=[f" {ITEMS[0]['id']} "])
+    assert appels == [ITEMS[0]["id"]] * 2

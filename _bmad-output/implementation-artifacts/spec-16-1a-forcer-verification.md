@@ -23,3 +23,11 @@ status: 'review'
 - Décision simple : les lignes non forcées n'ont pas d'horodatage (format inchangé).
 - Report : exclusion des items qui restent rejetés après relance = story 16.1, hors de ce périmètre.
 - Commande : `uv run python eval/outils/verifier_jeu_croise.py verifier --version dev2 --juges deepseek,glm --forcer CO-609,CO-615,CT-602,CT-612,CT-614` (appels OpenRouter payants, lancés par l'orchestrateur).
+
+## Revue
+
+- MEDIUM, corrigé : une relance forcée `incomplet` écrasait un verdict `rejete`/`retenu` (dernier verdict = `incomplet`, item réintégré dans le jeu). Elle n'est plus écrite ; item signalé sur stderr, code de sortie 1 ; test.
+- MEDIUM, corrigé : écriture en fin de lot, une interruption perdait les appels payés. Écriture et flush par item (`sur_ligne`) ; test d'interruption.
+- MEDIUM, corrigé : relance de `--forcer` après succès rappelait les juges. Dernière ligne `force` à jour = 0 appel, sauf `--forcer-encore` ; test.
+- LOW, corrigé : `.strip()` sur chaque identifiant de `--forcer` ; test.
+- Note : `construire_jeu.py` lit le dernier verdict ; inchangé, correct puisque le dernier n'est plus un `incomplet` forcé.
