@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import re
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -225,5 +226,76 @@ def test_erreur_claire_si_comparatif_absent(navigateur, base) -> None:
         p.wait_for_selector("#vue-MO .modeles-etat[role=alert]")
         assert p.inner_text("#vue-MO .modeles-etat") == "<absent-factice>"
         assert p.locator("#vue-MO table").count() == 0
+    finally:
+        p.context.close()
+
+
+def _avec(modifier):
+    copie = json.loads(json.dumps(COMPARATIF))
+    modifier(copie)
+    return {"ok": True, "comparatif": copie}
+
+
+def test_valeurs_nulles_jamais_zero_ni_nan(navigateur, base) -> None:
+    def casser(c) -> None:
+        b = c["modeles"][1]
+        b["ecart_reference"] = {"qualite": {"ecart": None, "ic_bas": None, "ic_haut": 25.0}}
+        b["qualite"]["bruit_items"] = None
+        b["vitesse"] = {"origine": "cloud", "debit_tokens_s": None, "ram_max_go": None}
+        c["modeles"][0]["vitesse"]["ram_max_go"] = None
+
+    p = _ouvrir(navigateur, base, _avec(casser))
+    try:
+        p.wait_for_selector("#vue-MO .modeles-table")
+        texte = p.locator("#vue-MO tbody").inner_text()
+        assert "non calculé" in p.locator('[data-modele="modele-b"]').inner_text()
+        assert "NaN" not in texte
+        assert not re.search(r"(?<![\d,])0,0(?!\d)", texte)
+    finally:
+        p.context.close()
+
+
+def test_suffixe_origine_vitesse_statut_jeu_et_encadre_conserve(navigateur, base) -> None:
+    def adapter(c) -> None:
+        c["jeu_statut"] = "relu-llm"
+        c["modeles"][1]["vitesse"] = {"origine": "cloud", "debit_tokens_s": 30.0}
+
+    p = _ouvrir(navigateur, base, _avec(adapter))
+    try:
+        p.wait_for_selector("#vue-MO .modeles-table")
+        assert "relu par deux LLM, pas encore par un humain" in p.inner_text(
+            "#vue-MO .modeles-intro"
+        )
+        assert "30,0 tokens/s (via réseau)" in p.locator('[data-modele="modele-b"]').inner_text()
+        assert "(poste de développement)" in p.locator('[data-modele="modele-a"]').inner_text()
+        assert "réseau" in p.get_attribute('[data-modele="modele-b"] td:nth-child(6)', "title")
+        p.click("#vue-MO .modeles-guide summary")
+        assert p.evaluate("document.querySelector('.modeles-guide').open") is False
+        p.click('[data-colonne="qualite"]')
+        assert p.evaluate("document.querySelector('.modeles-guide').open") is False
+    finally:
+        p.context.close()
+
+
+def test_rendu_impossible_donne_une_alerte(navigateur, base) -> None:
+    p = _ouvrir(navigateur, base, _avec(lambda c: c["modeles"].append(None)))
+    try:
+        p.wait_for_selector("#vue-MO .modeles-etat[role=alert]")
+        assert p.inner_text("#vue-MO .modeles-etat") == "Comparatif illisible"
+        assert p.locator("#vue-MO table").count() == 0
+    finally:
+        p.context.close()
+
+
+def test_identifiant_avec_guillemet_garde_le_focus(navigateur, base) -> None:
+    def adapter(c) -> None:
+        c["modeles"][1]["id"] = 'm"] x'
+
+    p = _ouvrir(navigateur, base, _avec(adapter))
+    try:
+        p.wait_for_selector("#vue-MO .modeles-table")
+        p.locator("#vue-MO .modeles-bascule").nth(1).click()
+        assert p.evaluate("document.activeElement.textContent") == "<modele-factice-B>"
+        assert p.evaluate("document.activeElement.getAttribute('aria-expanded')") == "true"
     finally:
         p.context.close()

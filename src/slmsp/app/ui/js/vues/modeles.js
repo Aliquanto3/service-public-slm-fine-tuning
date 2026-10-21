@@ -24,40 +24,50 @@ function el(nom, attributs = {}, texte) {
   return e;
 }
 
+const absent = (v) => v == null || !Number.isFinite(Number(v));
 const nombre = (v, d = 1) =>
-  Number(v).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
-const signe = (v, d = 1) => (v > 0 ? "+" : "") + nombre(v, d);
+  absent(v) ? "non calculé" : Number(v).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const signe = (v, d = 1) => (!absent(v) && v > 0 ? "+" : "") + nombre(v, d);
 
 export function texteQualite(m) {
   const q = m.qualite;
-  if (!q || q.score == null) return "non mesurée";
-  return q.bruit_items == null ? nombre(q.score) : `${nombre(q.score)} ± ${nombre(q.bruit_items)}`;
+  if (!q || absent(q.score)) return "non mesurée";
+  return absent(q.bruit_items) ? nombre(q.score) : `${nombre(q.score)} ± ${nombre(q.bruit_items)}`;
 }
 
 export function texteEcart(m) {
   if (m.reference) return "Référence";
   const e = m.ecart_reference?.qualite;
   if (!e) return "—";
+  if (absent(e.ecart) || absent(e.ic_bas) || absent(e.ic_haut)) return "non calculé";
   return `${signe(e.ecart)} (IC 95 % : ${nombre(e.ic_bas)} à ${nombre(e.ic_haut)})`;
 }
 
 export function texteCout(m) {
   const c = m.cout ?? {};
   if (m.emplacement === "poste") return "0 € d'API";
-  if (c.eur_pour_1000_demandes == null) return "non chiffré";
+  if (absent(c.eur_pour_1000_demandes)) return "non chiffré";
   return `${nombre(c.eur_pour_1000_demandes, 2)} € / 1 000 demandes, relances comprises`;
 }
 
 export function texteVitesse(m) {
   const v = m.vitesse;
-  if (!v || v.debit_tokens_s == null) return "non mesurée";
-  const premier = v.premier_token_ms == null ? "" : ` ; premier token ${nombre(v.premier_token_ms, 0)} ms`;
-  return `${nombre(v.debit_tokens_s)} tokens/s${premier}`;
+  if (!v || absent(v.debit_tokens_s)) return "non mesurée";
+  const premier = absent(v.premier_token_ms) ? "" : ` ; premier token ${nombre(v.premier_token_ms, 0)} ms`;
+  const suffixe = v.origine === "cloud" ? " (via réseau)" : v.origine === "poste" ? " (poste de développement)" : "";
+  return `${nombre(v.debit_tokens_s)} tokens/s${premier}${suffixe}`;
+}
+
+export function titreVitesse(m) {
+  const o = m.vitesse?.origine;
+  if (o === "cloud") return "Mesurée via le réseau depuis le poste de développement";
+  if (o === "poste") return "Mesurée sur le poste de développement, pas sur le PC cible";
+  return "";
 }
 
 export function texteRam(m) {
   const r = m.vitesse?.ram_max_go;
-  return r == null ? "—" : `${nombre(r)} Go`;
+  return absent(r) ? "—" : `${nombre(r)} Go`;
 }
 
 /** Colonnes et valeurs de tri ; `null` passe toujours en fin de liste. */
@@ -149,9 +159,15 @@ export function monter(conteneur, pont) {
   const contexte = { actif: null, externes: [] };
   let tri = { id: null, sens: 1 };
   const ouverts = new Set();
+  const refs = new Map();
+  let guideOuvert = true;
 
   function guide() {
-    const d = el("details", { class: "modeles-guide", open: "" });
+    const d = el("details", { class: "modeles-guide" });
+    d.open = guideOuvert;
+    d.addEventListener("toggle", () => {
+      guideOuvert = d.open;
+    });
     d.append(el("summary", {}, "Comment lire ce tableau"));
     const ul = el("ul");
     for (const a of comparatif.avertissements ?? []) ul.append(el("li", {}, a));
@@ -184,6 +200,7 @@ export function monter(conteneur, pont) {
     tete.append(tr);
     t.append(tete);
     const tb = el("tbody");
+    refs.clear();
     const modeles = tri.id ? trier(comparatif.modeles, tri.id, tri.sens) : comparatif.modeles;
     for (const m of modeles) {
       const ouvert = ouverts.has(m.id);
@@ -199,8 +216,9 @@ export function monter(conteneur, pont) {
         if (ouverts.has(m.id)) ouverts.delete(m.id);
         else ouverts.add(m.id);
         rendre();
-        corps.querySelector(`[data-modele="${m.id}"] .modeles-bascule`)?.focus();
+        refs.get(m.id)?.focus();
       });
+      refs.set(m.id, bascule);
       premiere.append(bascule);
       for (const b of badges(m, contexte)) premiere.append(el("span", { class: "modeles-badge" }, b));
       ligne.append(premiere);
@@ -215,6 +233,8 @@ export function monter(conteneur, pont) {
         m.hebergement,
       ];
       for (const c of cellules) ligne.append(el("td", {}, c ?? "—"));
+      const titre = titreVitesse(m);
+      if (titre) ligne.children[5].title = titre;
       const sous = el("tr", { id: detailId, class: "modeles-sous" });
       if (!ouvert) sous.hidden = true;
       const td = el("td", { colspan: String(COLONNES.length) });
@@ -233,13 +253,19 @@ export function monter(conteneur, pont) {
     return defilement;
   }
 
+  function statutJeu() {
+    const s = comparatif.jeu_statut;
+    if (!s) return "";
+    return ` (${s === "relu-llm" ? "relu par deux LLM, pas encore par un humain" : s})`;
+  }
+
   function rendre() {
     corps.replaceChildren();
     const date = String(comparatif.genere_le ?? "").slice(0, 10);
     const intro = el(
       "p",
       { class: "modeles-intro" },
-      `Jeu ${comparatif.jeu_version}, juge ${comparatif.juge_principal}, données générées le ${date}. Cliquez sur un modèle pour voir ses Scores de Tâche.`,
+      `Jeu ${comparatif.jeu_version}${statutJeu()}, juge ${comparatif.juge_principal}, données générées le ${date}. Cliquez sur un modèle pour voir ses Scores de Tâche.`,
     );
     corps.append(intro, guide(), tableau());
     corps.hidden = false;
@@ -271,8 +297,16 @@ export function monter(conteneur, pont) {
     } catch {
       /* sans badge */
     }
-    etat.hidden = true;
-    rendre();
+    try {
+      rendre();
+      etat.hidden = true;
+    } catch {
+      corps.replaceChildren();
+      corps.hidden = true;
+      etat.hidden = false;
+      etat.textContent = "Comparatif illisible";
+      etat.setAttribute("role", "alert");
+    }
   }
 
   charger();
