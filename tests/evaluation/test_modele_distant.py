@@ -725,6 +725,8 @@ def test_fiches_mistral_et_ovh() -> None:
     "valeurs",
     [
         {"fournisseur": '"mistral"', "modele_id": f'"{MISTRAL_ID}"', "hebergeur": '"Mistral"'},
+        {"fournisseur": '"mistral"', "modele_id": '"mistral-small-latest"'},
+        {"fournisseur": '"ovh"', "modele_id": '"Qwen3.6-27B-latest"'},
         {"fournisseur": '"openrouter"', "modele_id": f'"{MODELE_ID}"'},
         {
             "fournisseur": '"openrouter"',

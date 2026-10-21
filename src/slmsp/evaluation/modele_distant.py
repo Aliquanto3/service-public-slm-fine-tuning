@@ -70,8 +70,11 @@ class FicheDistante(ModeleConfig):
                 raise ValueError("modele_id OpenRouter attendu sous la forme famille/modèle")
             if self.hebergeur is None or self.quantification is None:
                 raise ValueError("hebergeur et quantification exigés chez OpenRouter")
-        elif self.hebergeur is not None:
-            raise ValueError(f"aucun hébergeur épinglé chez {self.fournisseur}")
+        else:
+            if self.hebergeur is not None:
+                raise ValueError(f"aucun hébergeur épinglé chez {self.fournisseur}")
+            if self.modele_id.lower().endswith("latest"):
+                raise ValueError("alias mouvant (latest) refusé : épingler une version")
         return self
 
     @property

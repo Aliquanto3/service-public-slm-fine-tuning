@@ -97,7 +97,8 @@ chemins = ["/api/v1/models"]
 # Génération d'un modèle distant par `slmsp eval run --modele distant:<slug>` (story 17.1) :
 # Chat Completions des fournisseurs des fiches (POST, chemin exact) : OpenRouter, Mistral et
 # OVH AI Endpoints (story 17.1b). Aucun autre hôte ; pendant la boucle, `sans_reseau`
-# n'admet en plus que l'hôte du fournisseur de la fiche du run.
+# n'admet en plus que l'hôte du fournisseur de la fiche du run. Ce profil autorise donc les
+# trois hôtes ; le cloisonnement par hôte est fait par `sans_reseau` pendant le run.
 [profils.eval-distant]
 
 [[profils.eval-distant.regles]]

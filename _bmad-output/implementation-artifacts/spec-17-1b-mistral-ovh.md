@@ -39,3 +39,12 @@ Demande d'Anaël (21/10) : évaluer Mistral Small par l'API Mistral directe (Ope
   - `contexte = 262144` pour la fiche OVH, repris de la fiche OpenRouter : ce n'est qu'une borne de l'estimation des tokens d'entrée. À vérifier sur la fiche OVH.
   - `--verifier` des fournisseurs (`eval fournisseurs`) n'inclut pas Mistral ni OVH (registre `FOURNISSEURS` inchangé, solution la plus réversible).
 - Reports : poste budgétaire et tarif OVH (approbation d'Anaël) ; reconfirmation du prix Mistral Small sur la page de prix Mistral.
+
+## Revue
+- low, corrigé : alias `latest` refusé pour `mistral` et `ovh` (validateur de fiche, test) ; reproductibilité des runs.
+- low, rejeté : `top_k` non transmis à Mistral et OVH, sans effet à température 0 (consigné, pas de changement de code).
+- low, rejeté : imputation `eval-distant-mistral` → `mistral.generation` conservée sur décision de l'orchestrateur (consigne d'Anaël de passer par l'API Mistral ; dépense estimée ~0,06 €).
+- low, corrigé : commentaire de `config/reseau.toml` (cloisonnement par hôte fait par `sans_reseau`).
+- low, rejeté : tarif `mistral-small-2603` laissé « à reconfirmer ».
+- low, rejeté : `stream_options` OVH vérifié au premier appel réel.
+- low, corrigé : `OVH_AI_ENDPOINTS_ACCESS_TOKEN=` ajouté à `.env.example`.
